@@ -2189,14 +2189,52 @@ inline auto Motore::altezzaSfondo() const -> float {
     return std::round((10 + righe * 86 + 52) * dpi);
 }
 
+// Windows 10 non ha Control Panel\NotifyIconSettings (e' di Windows 11): le icone dell'area di notifica stanno in
+// TrayNotify\IconStreams, un blocco binario UTF-16 con i percorsi passati per ROT13 (Windows li "nasconde" cosi').
+// Si decodifica e si prendono i percorsi .exe; tooltip e stato non servono (il nome lo da' l'eseguibile).
+inline std::vector<std::wstring> percorsiIconeVecchie() {
+    const wchar_t* CHIAVE = L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\TrayNotify";
+    DWORD n = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, CHIAVE, L"IconStreams", RRF_RT_REG_BINARY, nullptr, nullptr, &n) != ERROR_SUCCESS ||
+        n < 16 || n > 4u * 1024 * 1024) return {};
+    std::vector<BYTE> blob(n);
+    if (RegGetValueW(HKEY_CURRENT_USER, CHIAVE, L"IconStreams", RRF_RT_REG_BINARY, nullptr, blob.data(), &n) != ERROR_SUCCESS) return {};
+    std::wstring s;
+    s.reserve(blob.size() / 2);
+    for (size_t i = 0; i + 1 < blob.size(); i += 2) s.push_back((wchar_t)(blob[i] | (blob[i + 1] << 8)));
+    for (wchar_t& c : s) {   // ROT13 solo sulle lettere (le altre restano)
+        if (c >= L'a' && c <= L'z') c = (wchar_t)(L'a' + (c - L'a' + 13) % 26);
+        else if (c >= L'A' && c <= L'Z') c = (wchar_t)(L'A' + (c - L'A' + 13) % 26);
+    }
+    std::vector<std::wstring> out;
+    for (size_t i = 0; i + 4 < s.size(); i++) {
+        const bool lettera = (s[i] >= L'A' && s[i] <= L'Z') || (s[i] >= L'a' && s[i] <= L'z');
+        const bool disco = lettera && s[i + 1] == L':' && s[i + 2] == L'\\';
+        if (!disco && s[i] != L'{') continue;
+        size_t j = i;
+        while (j < s.size() && s[j] >= 32 && s[j] != L'"' && s[j] != L'<' && s[j] != L'>' && s[j] != L'|') j++;
+        const std::wstring t = minuscolo(s.substr(i, j - i));
+        const size_t e = t.find(L".exe");
+        if (e != std::wstring::npos) out.push_back(t.substr(0, e + 4));
+        i = j;
+    }
+    return out;
+}
+
 inline auto Motore::elencaAppSfondo() -> std::vector<AppSfondo> {
     std::unordered_set<std::wstring> attivi;
+    std::unordered_map<std::wstring, std::wstring> perNome;   // nome del file -> percorso completo (per i percorsi virtuali)
     HANDLE sn = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     PROCESSENTRY32W pe{}; pe.dwSize = sizeof(pe);
     if (sn != INVALID_HANDLE_VALUE && Process32FirstW(sn, &pe)) do {
         if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID)) {
             wchar_t b[MAX_PATH]; DWORD n = MAX_PATH;
-            if (QueryFullProcessImageNameW(p, 0, b, &n)) attivi.insert(minuscolo(b));
+            if (QueryFullProcessImageNameW(p, 0, b, &n)) {
+                const std::wstring pieno = minuscolo(b);
+                attivi.insert(pieno);
+                const size_t s = pieno.find_last_of(L'\\');
+                if (s != std::wstring::npos) perNome[pieno.substr(s + 1)] = pieno;
+            }
             CloseHandle(p);
         }
     } while (Process32NextW(sn, &pe));
@@ -2231,6 +2269,30 @@ inline auto Motore::elencaAppSfondo() -> std::vector<AppSfondo> {
             nuove.push_back(std::move(a));
         }
         RegCloseKey(k);
+    }
+    if (nuove.empty()) {
+        // Windows 10 (o Windows 11 senza la chiave): si legge IconStreams e si tengono solo i processi accesi
+        std::unordered_set<std::wstring> gia;
+        for (const std::wstring& t : percorsiIconeVecchie()) {
+            const size_t s = t.find_last_of(L'\\');
+            const std::wstring file = s == std::wstring::npos ? t : t.substr(s + 1);
+            if (file.empty() || file == L"explorer.exe") continue;
+            std::wstring exe = t;
+            if (t[0] == L'{') {   // {GUID}\Taskmgr.exe: il percorso vero ce l'ha il processo acceso
+                auto it = perNome.find(file);
+                if (it == perNome.end()) continue;
+                exe = it->second;
+            } else if (!attivi.count(exe)) continue;
+            if (!gia.insert(exe).second) continue;
+            AppSfondo a; a.exe = exe;
+            a.nome = exe == proprio ? L"FluidWin" : exe.find(L"securityhealthsystray") != std::wstring::npos ? testi::t(L"Sicurezza di Windows", L"Windows Security") : L"";
+            if (a.nome.empty()) a.nome = nomeExe(exe);
+            if (a.nome.empty()) a.nome = file;
+            if (exe == proprio) a.avvio = L"*fluidwin";
+            else if (exe.rfind(dirWin, 0) == 0) a.avvio = L"";
+            else a.avvio = exe;
+            nuove.push_back(std::move(a));
+        }
     }
     std::sort(nuove.begin(), nuove.end(), [](const AppSfondo& a, const AppSfondo& b) { return minuscolo(a.nome) < minuscolo(b.nome); });
     return nuove;
