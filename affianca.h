@@ -158,7 +158,8 @@ private:
     HWND sottoDi = nullptr;
 
     bool crea() {
-        if (!fin.crea(L"FluidWin.Affianca", vetro::procedura<Anteprima>, this, false)) return false;
+        // Su Windows 10 niente acrilico: l'anteprima di ancoraggio si anima a ogni fotogramma (vedi anteprime.h)
+        if (!fin.crea(L"FluidWin.Affianca", vetro::procedura<Anteprima>, this, false, 2, !vetro::senzaBackdropDwm())) return false;
         // trasparente al mouse: il trascinamento continua sotto
         SetWindowLongPtrW(fin.fin, GWL_EXSTYLE, GetWindowLongPtrW(fin.fin, GWL_EXSTYLE) | WS_EX_TRANSPARENT);
         tPrec = vetro::secondi();
@@ -298,7 +299,8 @@ private:
     double luce[16] = {};   // per casella (disposizione*4 + casella): quanto e' accesa, 0..1
 
     bool crea() {
-        if (!fin.crea(L"FluidWin.Layout", vetro::procedura<Riquadro>, this, false)) return false;
+        // (si anima aprendosi: su Windows 10 niente acrilico ne' regione a ogni fotogramma)
+        if (!fin.crea(L"FluidWin.Layout", vetro::procedura<Riquadro>, this, false, 2, !vetro::senzaBackdropDwm())) return false;
         return true;
     }
     D2D1_RECT_F carta(int i) const {
