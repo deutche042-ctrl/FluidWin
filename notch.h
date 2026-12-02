@@ -564,18 +564,18 @@ private:
         }
         return -1;
     }
-    // timer aperto: 0..3 durate (1, 5, 10, 25 min), 4 avvia/ferma
+    // timer aperto: 0..3 durate (1, 5, 15, 30 min), 4 avvia/ferma
     D2D1_RECT_F tastoTimer(int i) const {
         float w, h, R; misura(TIMER_APERTO, w, h, R);
         const float L = sinistra(TIMER_APERTO), d = dpi;
-        const float cw = 66 * d, gap = 8 * d, y0 = 108 * d, y1 = 140 * d;
+        const float cw = 62 * d, gap = 8 * d, y0 = 120 * d, y1 = 148 * d;
         const float tot = 4 * cw + gap * 3 + 12 * d + 92 * d;
         const float x0 = L + (w - tot) / 2;
         if (i == 4) return {x0 + 4 * (cw + gap) + 4 * d, y0, x0 + 4 * (cw + gap) + 4 * d + 92 * d, y1};
         return {x0 + i * (cw + gap), y0, x0 + i * (cw + gap) + cw, y1};
     }
     int tastoTimerIn(int x, int y) const {
-        for (int i = 0; i < 2; i++) { const D2D1_RECT_F r = tastoTimer(i); if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i; }
+        for (int i = 0; i < 5; i++) { const D2D1_RECT_F r = tastoTimer(i); if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i; }
         return -1;
     }
 
@@ -602,12 +602,12 @@ private:
         if (scena == SUONA) { comodita::silenziaTimer(); bersagli(); return; }   // clic: la sveglia smette
         if (scena == TIMER_APERTO) {   // durate: si sceglie; avvia/ferma: parte o si ferma
             const int b = tastoTimerIn(x, y);
-            static const ULONGLONG durate[4] = {60000, 300000, 600000, 1500000};
+            static const ULONGLONG durate[4] = {60000, 300000, 900000, 1800000};   // 1, 5, 15, 30 minuti
             if (b >= 0 && b <= 3) timerScelto = durate[b];
             else if (b == 4) {
-                if (comodita::timerAttivo()) comodita::fermaTimer();
-                else comodita::avviaTimer(timerScelto);
-                mostraTimer = false; sopra = false;
+                if (comodita::timerAttivo()) { comodita::fermaTimer(); sopra = false; }   // stop: si richiude
+                else comodita::avviaTimer(timerScelto);   // avvia: resta aperta sul conto alla rovescia
+                mostraTimer = false;
             }
             bersagli(); ridisegna();
             return;
@@ -985,32 +985,47 @@ private:
                 rt->DrawText(r.c_str(), (UINT32)r.size(), fNumero, {L + w - 70 * d + (1 - e) * 12 * d, 0, L + w - 14 * d + (1 - e) * 12 * d, h}, pen, D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 break;
             }
-            case TIMER_APERTO: {   // scheda del timer: anello e tempo grandi, durate 1/5/10/25 min, avvia o ferma
-                const float cy = 62 * d, ka = (float)std::clamp((adesso() - tScena - 0.06) / 0.3, 0.0, 1.0);
+            case TIMER_APERTO: {   // scheda del timer: anello con il tempo dentro, durate e avvia/ferma
+                const float cx = L + w / 2, cy = 64 * d;
+                const float ka = (float)std::clamp((adesso() - tScena - 0.06) / 0.3, 0.0, 1.0);
                 const float e = ka * ka * (3 - 2 * ka);
                 const bool attivo = comodita::timerAttivo();
-                anello(L + 66 * d, cy, (16 + 14 * e) * d, attivo ? (float)comodita::timerAvanzamento() : 0.0f, a);
-                colore(1.0f, 0.62f, 0.04f, a);
+                anello(cx, cy, (38 + 10 * e) * d, attivo ? (float)comodita::timerAvanzamento() : 0.0f, a, 3.0f);
                 const std::wstring r = comodita::durata(attivo ? comodita::timerResto() : timerScelto);
-                if (fEnorme) rt->DrawText(r.c_str(), (UINT32)r.size(), fEnorme, {L + 124 * d + (1 - e) * 12 * d, cy - 30 * d, L + w - 26 * d, cy + 30 * d}, pen, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                static const int durate[4] = {1, 5, 10, 25};
+                if (attivo) colore(1.0f, 0.72f, 0.35f, a); else colore(1, 1, 1, 0.92f * a);   // bianco a riposo, ambra in corsa
+                if (fEnorme) {
+                    const DWRITE_TEXT_ALIGNMENT aE = fEnorme->GetTextAlignment();
+                    fEnorme->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    rt->DrawText(r.c_str(), (UINT32)r.size(), fEnorme, {cx - 96 * d + (1 - e) * 8 * d, cy - 30 * d, cx + 96 * d, cy + 30 * d}, pen, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    fEnorme->SetTextAlignment(aE);
+                }
+                static const int durate[4] = {1, 5, 15, 30};
                 const DWRITE_TEXT_ALIGNMENT al = fPiccolo ? fPiccolo->GetTextAlignment() : DWRITE_TEXT_ALIGNMENT_LEADING;
                 if (fPiccolo) fPiccolo->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 for (int i = 0; i < 4; i++) {
                     const D2D1_RECT_F rr = tastoTimer(i);
                     const bool sceltoOra = !attivo && timerScelto == (ULONGLONG)durate[i] * 60000;
-                    colore(1.0f, 0.62f, 0.04f, (sceltoOra ? 0.85f : (pulsanteSopra == i ? 0.28f : 0.14f)) * a);
-                    rt->FillRoundedRectangle({rr, 15 * d, 15 * d}, pen);
+                    colore(1, 1, 1, (sceltoOra ? 0.20f : (pulsanteSopra == i ? 0.12f : 0.06f)) * a);
+                    rt->FillRoundedRectangle({rr, 14 * d, 14 * d}, pen);
+                    if (sceltoOra) {   // scelta: un contorno sottile, niente riempimenti accesi
+                        colore(1, 1, 1, 0.45f * a);
+                        rt->DrawRoundedRectangle({{rr.left + 0.5f, rr.top + 0.5f, rr.right - 0.5f, rr.bottom - 0.5f}, 14 * d, 14 * d}, pen, 1.0f);
+                    }
                     wchar_t b[16]; swprintf(b, 16, L"%d min", durate[i]);
-                    scrivi(b, fPiccolo, rr, a);
+                    scrivi(b, fPiccolo, rr, sceltoOra ? 0.95f * a : 0.65f * a);
                 }
                 const D2D1_RECT_F ra = tastoTimer(4);
-                if (attivo) colore(1.0f, 0.42f, 0.32f, (pulsanteSopra == 4 ? 1.0f : 0.9f) * a);
-                else colore(1.0f, 0.62f, 0.04f, (pulsanteSopra == 4 ? 1.0f : 0.9f) * a);
-                rt->FillRoundedRectangle({ra, 15 * d, 15 * d}, pen);
+                if (attivo) {   // in corsa: ferma (rosso)
+                    colore(1.0f, 0.42f, 0.32f, (pulsanteSopra == 4 ? 1.0f : 0.88f) * a);
+                    rt->FillRoundedRectangle({ra, 14 * d, 14 * d}, pen);
+                    colore(1, 1, 1, a);
+                } else {        // a riposo: avvia (bianco, testo scuro)
+                    colore(1, 1, 1, (pulsanteSopra == 4 ? 0.96f : 0.88f) * a);
+                    rt->FillRoundedRectangle({ra, 14 * d, 14 * d}, pen);
+                    colore(0.06f, 0.06f, 0.07f, a);
+                }
                 if (fPiccolo) {
                     const std::wstring att = attivo ? testi::t(L"Ferma", L"Stop") : testi::t(L"Avvia", L"Start");
-                    colore(0, 0, 0, a);
                     rt->DrawText(att.c_str(), (UINT32)att.size(), fPiccolo, ra, pen, D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     fPiccolo->SetTextAlignment(al);
                 }
@@ -1339,12 +1354,12 @@ private:
     }
 
     // anello del timer: grigio pieno, arancio la parte gia' passata (da mezzogiorno in senso orario)
-    void anello(float cx, float cy, float r, float k, float a) {
-        colore(1, 1, 1, 0.22f * a);
-        rt->DrawEllipse({{cx, cy}, r, r}, pen, 2.2f * dpi);
+    void anello(float cx, float cy, float r, float k, float a, float spessore = 2.2f) {
+        colore(1, 1, 1, 0.18f * a);
+        rt->DrawEllipse({{cx, cy}, r, r}, pen, spessore * dpi);
         k = std::clamp(k, 0.0f, 1.0f);
-        colore(1.0f, 0.62f, 0.04f, a);
-        if (k >= 0.999f) { rt->DrawEllipse({{cx, cy}, r, r}, pen, 2.2f * dpi); return; }
+        colore(1.0f, 0.72f, 0.35f, a);
+        if (k >= 0.999f) { rt->DrawEllipse({{cx, cy}, r, r}, pen, spessore * dpi); return; }
         if (k <= 0.001f) return;
         ID2D1PathGeometry* g = nullptr; ID2D1GeometrySink* s = nullptr;
         if (FAILED(fabbriche::d2d()->CreatePathGeometry(&g)) || FAILED(g->Open(&s))) { if (g) g->Release(); return; }
@@ -1353,7 +1368,7 @@ private:
         s->AddArc(D2D1::ArcSegment({cx + r * std::sin(ang), cy - r * std::cos(ang)}, {r, r}, 0, D2D1_SWEEP_DIRECTION_CLOCKWISE,
                                    k > 0.5f ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
         s->EndFigure(D2D1_FIGURE_END_OPEN); s->Close(); s->Release();
-        rt->DrawGeometry(g, pen, 2.2f * dpi); g->Release();
+        rt->DrawGeometry(g, pen, spessore * dpi); g->Release();
     }
 
     // batteria: contorno, riempimento (verde in carica, rosso sotto il 20%) e il polo
