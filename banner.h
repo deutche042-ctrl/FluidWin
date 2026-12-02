@@ -207,7 +207,19 @@ public:
         lettore.rimuovi(id);
         recenti.erase(std::remove_if(recenti.begin(), recenti.end(), [&](const notifiche::Notifica& n) { return n.id == id; }), recenti.end());
         coda.erase(std::remove_if(coda.begin(), coda.end(), [&](const notifiche::Notifica& n) { return n.id == id; }), coda.end());
-        if (attuale.id == id) attuale = notifiche::Notifica{};
+        if (attuale.id == id) {
+            attuale = notifiche::Notifica{};
+            // se la mostrava il banner di vetro (non il notch) resterebbe un riquadro vuoto aperto
+            if (stato == 1 || stato == 2 || stato == 3) { dentro = false; nascondi(); }
+        }
+    }
+    // clic su una scheda dell'isola: apre l'app di quella notifica (e la toglie)
+    void apriNotifica(UINT32 id) {
+        for (const auto& n : recenti) if (n.id == id) {
+            if (!n.aumid.empty()) ShellExecuteW(nullptr, L"open", (L"shell:AppsFolder\\" + n.aumid).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            rimuoviNotifica(id);
+            return;
+        }
     }
 
     // dal notch: la notifica mostrata e' sparita (si passa alla prossima), clic per aprirla, x per toglierla
