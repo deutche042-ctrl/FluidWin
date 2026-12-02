@@ -219,7 +219,7 @@ private:
     float dpi = 1, fDpi = 0;
     std::wstring testoOra, testoGiorno;
     const wchar_t *fontTesto = L"Segoe UI Variable Text", *fontTitoli = L"Segoe UI Variable Display";
-    IDWriteTextFormat *fOra = nullptr, *fGiorno = nullptr, *fTitolo = nullptr, *fPiccolo = nullptr, *fTesto = nullptr, *fNumero = nullptr, *fGrande = nullptr;
+    IDWriteTextFormat *fOra = nullptr, *fGiorno = nullptr, *fTitolo = nullptr, *fPiccolo = nullptr, *fTesto = nullptr, *fNumero = nullptr, *fGrande = nullptr, *fEnorme = nullptr;
     float lo = 0, lg = 0, largoOra = 0;   // larghezze di ora, giorno e del notch a riposo
 
     // superficie: DIB fisso con il suo render target software
@@ -267,6 +267,9 @@ private:
     // mouse
     bool sopra = false, cliccabileOra = false;
     int attesa = 0, fuori = 0, pulsanteSopra = -1, iconaSopra = -1;
+    bool mostraTimer = false;             // isola passata alla schermata del timer (tasto orologio)
+    ULONGLONG timerScelto = 300000;       // durata scelta (5 minuti)
+    double tUltimoTimer = 0;              // ultimo ridisegno del timer
     bool sopraX = false, mouseDentro = false;
     ULONGLONG tCima = 0;
     // il mouse sopra conta solo col notch fisso: a scomparsa musica e timer li controlla il dock, e passare sopra una
@@ -274,7 +277,7 @@ private:
     bool sopraVale() const { return sopra && abilitato; }
     static bool aRiposo(int s) { return s == ORA || s == MUSICA || s == TIMER; }
 
-    std::vector<IDWriteTextFormat*> formati() const { return {fOra, fGiorno, fTitolo, fPiccolo, fTesto, fNumero, fGrande}; }
+    std::vector<IDWriteTextFormat*> formati() const { return {fOra, fGiorno, fTitolo, fPiccolo, fTesto, fNumero, fGrande, fEnorme}; }
 
     static double adesso() { return vetro::secondi(); }
 
@@ -320,7 +323,7 @@ private:
         if (trascinoSopra || (abilitato ? t < fineScaffale : !scaffale.empty())) return SCAFFALE;
         // col mouse sopra (solo col notch fisso): il timer grande (+1 min e stop), lo scaffale, la musica aperta
         const bool sv = sopraVale();
-        if (sv && comodita::timerAttivo()) return TIMER_APERTO;
+        if (sv && (comodita::timerAttivo() || mostraTimer)) return TIMER_APERTO;
         if (sv && !scaffale.empty()) return SCAFFALE;
         if (sv) return APERTO;   // isola aperta: la musica se c'e', altrimenti "nessuna riproduzione"
         if (comodita::timerAttivo()) return TIMER;
@@ -364,7 +367,7 @@ private:
             // avviso: largo quanto simbolo e testo con un margine uguale ai due lati (vedi AVVISO in disegna)
             case AVVISO:   w = std::clamp(larghezzaAvviso + (AV_SIMBOLO + AV_SPAZIO + 2 * AV_MARGINE) * d, 150 * d, 372 * d); h = 32 * d; R = 14 * d; break;
             case TIMER:    w = largoOra + 104 * d + 2 * puntiW() + 2 * segniW(); h = 22 * d; R = 9 * d; break;
-            case TIMER_APERTO: w = 312 * d; h = 60 * d; R = 24 * d; break;
+            case TIMER_APERTO: w = 460 * d; h = 172 * d; R = 28 * d; break;   // scheda del timer, grande come l'isola
             case SUONA:    w = 300 * d; h = 42 * d; R = 20 * d; break;
             default:       w = largoOra; h = 22 * d; R = 9 * d;
                            {   // posto per scaffale e tazzina (a sinistra) e luna (a destra), uguale ai due lati: l'ora resta al centro
@@ -499,7 +502,7 @@ private:
             if (attesa >= 6) { sopra = true; fuori = 0; bersagli(); }
         } else {
             fuori = dentro ? 0 : fuori + 1;
-            if (fuori >= 5) { sopra = false; attesa = 0; bersagli(); }
+            if (fuori >= 5) { sopra = false; attesa = 0; mostraTimer = false; bersagli(); }
         }
         // tasto sotto il mouse (aperto) e x della notifica
         const POINT pc = {p.x - posX(), p.y - yFin() - (int)scesa(scena)};   // (coordinate dei contenuti)
@@ -523,6 +526,10 @@ private:
         const bool vicino = !abilitato && modoAtt == NORMALE && tasti && PtInRect(&zona, p);
         if (vicino != sondaFile) { sondaFile = vicino; ridisegnare = true; }
         cliccabile(modoAtt == NORMALE && (vicino || (giu && (sopraVale() || (scena == NOTIFICA && dentro) || scena == SUONA || scena == SCAFFALE || (tasti && dentro)))));
+        // timer: l'anello e il tempo che scende si ridisegnano quattro volte al secondo
+        if (scena == TIMER || scena == TIMER_APERTO || scena == SUONA) {
+            if (t - tUltimoTimer > 0.25) { tUltimoTimer = t; ridisegnare = true; }
+        }
         const int prima = scena;
         bersagli();
         if (scena != prima) ridisegnare = false;   // ci pensa l'animazione
@@ -557,12 +564,15 @@ private:
         }
         return -1;
     }
-    // timer aperto: 0 +1 min, 1 stop
+    // timer aperto: 0..3 durate (1, 5, 10, 25 min), 4 avvia/ferma
     D2D1_RECT_F tastoTimer(int i) const {
         float w, h, R; misura(TIMER_APERTO, w, h, R);
-        const float L = sinistra(TIMER_APERTO), d = dpi, cy = h / 2;
-        if (i == 1) return {L + w - 54 * d, cy - 17 * d, L + w - 20 * d, cy + 17 * d};
-        return {L + w - 124 * d, cy - 15 * d, L + w - 62 * d, cy + 15 * d};
+        const float L = sinistra(TIMER_APERTO), d = dpi;
+        const float cw = 66 * d, gap = 8 * d, y0 = 108 * d, y1 = 140 * d;
+        const float tot = 4 * cw + gap * 3 + 12 * d + 92 * d;
+        const float x0 = L + (w - tot) / 2;
+        if (i == 4) return {x0 + 4 * (cw + gap) + 4 * d, y0, x0 + 4 * (cw + gap) + 4 * d + 92 * d, y1};
+        return {x0 + i * (cw + gap), y0, x0 + i * (cw + gap) + cw, y1};
     }
     int tastoTimerIn(int x, int y) const {
         for (int i = 0; i < 2; i++) { const D2D1_RECT_F r = tastoTimer(i); if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i; }
@@ -590,10 +600,15 @@ private:
             return;
         }
         if (scena == SUONA) { comodita::silenziaTimer(); bersagli(); return; }   // clic: la sveglia smette
-        if (scena == TIMER_APERTO) {   // +1 min o stop; altrove sul timer non succede niente (prima apriva le notifiche)
+        if (scena == TIMER_APERTO) {   // durate: si sceglie; avvia/ferma: parte o si ferma
             const int b = tastoTimerIn(x, y);
-            if (b == 0) comodita::aggiungiTimer(60000);
-            else if (b == 1) { comodita::fermaTimer(); sopra = false; }
+            static const ULONGLONG durate[4] = {60000, 300000, 600000, 1500000};
+            if (b >= 0 && b <= 3) timerScelto = durate[b];
+            else if (b == 4) {
+                if (comodita::timerAttivo()) comodita::fermaTimer();
+                else comodita::avviaTimer(timerScelto);
+                mostraTimer = false; sopra = false;
+            }
             bersagli(); ridisegna();
             return;
         }
@@ -608,7 +623,10 @@ private:
             // tasti in cima: agiscono e chiudono l'isola (timer: 5 minuti, o stop se ce n'e' uno)
             const int ic = iconaIn(x, y);
             if (ic >= 0) {
-                if (ic == 2) { if (comodita::timerAttivo()) comodita::fermaTimer(); else comodita::aggiungiTimer(300000); }
+                if (ic == 2) {   // orologio: la scheda del timer (durate e avvia/ferma)
+                    mostraTimer = true; timerScelto = 300000; bersagli(); ridisegna();
+                    return;
+                }
                 sopra = false; attesa = 0; bersagli();
                 if (ic == 0 && clicNotifiche) clicNotifiche();
                 else if (ic == 1 && clicControllo) clicControllo();
@@ -675,7 +693,7 @@ private:
         IDWriteFactory* fdw = fabbriche::testo();
         if (!fdw || fDpi == dpi) return;
         for (IDWriteTextFormat* f : formati()) if (f) f->Release();
-        fOra = fGiorno = fTitolo = fPiccolo = fTesto = fNumero = fGrande = nullptr;
+        fOra = fGiorno = fTitolo = fPiccolo = fTesto = fNumero = fGrande = fEnorme = nullptr;
         const float d = dpi;
         auto crea = [&](const wchar_t* fam, DWRITE_FONT_WEIGHT p, float px, IDWriteTextFormat** f, bool taglia, DWRITE_TEXT_ALIGNMENT al = DWRITE_TEXT_ALIGNMENT_LEADING) {
             if (FAILED(fdw->CreateTextFormat(fam, nullptr, p, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px * d, L"it-it", f)) || !*f) return;
@@ -693,6 +711,7 @@ private:
         crea(fontTesto, DWRITE_FONT_WEIGHT_NORMAL, 12.0f, &fTesto, true);
         crea(fontTitoli, DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.0f, &fNumero, false, DWRITE_TEXT_ALIGNMENT_TRAILING);
         crea(fontTitoli, DWRITE_FONT_WEIGHT_SEMI_BOLD, 24.0f, &fGrande, false);
+        crea(fontTitoli, DWRITE_FONT_WEIGHT_SEMI_BOLD, 34.0f, &fEnorme, false);
         fDpi = dpi;
     }
 
@@ -966,24 +985,35 @@ private:
                 rt->DrawText(r.c_str(), (UINT32)r.size(), fNumero, {L + w - 70 * d + (1 - e) * 12 * d, 0, L + w - 14 * d + (1 - e) * 12 * d, h}, pen, D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 break;
             }
-            case TIMER_APERTO: {   // timer grande: anello, tempo che resta, +1 min, stop
-                const float cy = h / 2, ka = (float)std::clamp((adesso() - tScena - 0.06) / 0.3, 0.0, 1.0);
+            case TIMER_APERTO: {   // scheda del timer: anello e tempo grandi, durate 1/5/10/25 min, avvia o ferma
+                const float cy = 62 * d, ka = (float)std::clamp((adesso() - tScena - 0.06) / 0.3, 0.0, 1.0);
                 const float e = ka * ka * (3 - 2 * ka);
-                anello(L + 34 * d, cy, (8 + 6 * e) * d, (float)comodita::timerAvanzamento(), a);
+                const bool attivo = comodita::timerAttivo();
+                anello(L + 66 * d, cy, (16 + 14 * e) * d, attivo ? (float)comodita::timerAvanzamento() : 0.0f, a);
                 colore(1.0f, 0.62f, 0.04f, a);
-                const std::wstring r = comodita::durata(comodita::timerResto());
-                rt->DrawText(r.c_str(), (UINT32)r.size(), fGrande, {L + 60 * d + (1 - e) * 10 * d, 0, L + w - 126 * d, h}, pen, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                const D2D1_RECT_F rp = tastoTimer(0), rs = tastoTimer(1);
-                colore(1, 1, 1, (pulsanteSopra == 0 ? 0.24f : 0.14f) * a);
-                rt->FillRoundedRectangle({rp, 15 * d, 15 * d}, pen);
-                const DWRITE_TEXT_ALIGNMENT al = fPiccolo->GetTextAlignment();
-                fPiccolo->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                scrivi(testi::t(L"+1 min", L"+1 min"), fPiccolo, rp, a);
-                fPiccolo->SetTextAlignment(al);
-                colore(1.0f, 0.42f, 0.32f, (pulsanteSopra == 1 ? 1.0f : 0.85f) * a);
-                rt->FillEllipse({{(rs.left + rs.right) / 2, cy}, 17 * d, 17 * d}, pen);
-                colore(1, 1, 1, a);
-                rt->FillRoundedRectangle({{(rs.left + rs.right) / 2 - 5 * d, cy - 5 * d, (rs.left + rs.right) / 2 + 5 * d, cy + 5 * d}, 1.5f * d, 1.5f * d}, pen);
+                const std::wstring r = comodita::durata(attivo ? comodita::timerResto() : timerScelto);
+                if (fEnorme) rt->DrawText(r.c_str(), (UINT32)r.size(), fEnorme, {L + 124 * d + (1 - e) * 12 * d, cy - 30 * d, L + w - 26 * d, cy + 30 * d}, pen, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                static const int durate[4] = {1, 5, 10, 25};
+                const DWRITE_TEXT_ALIGNMENT al = fPiccolo ? fPiccolo->GetTextAlignment() : DWRITE_TEXT_ALIGNMENT_LEADING;
+                if (fPiccolo) fPiccolo->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                for (int i = 0; i < 4; i++) {
+                    const D2D1_RECT_F rr = tastoTimer(i);
+                    const bool sceltoOra = !attivo && timerScelto == (ULONGLONG)durate[i] * 60000;
+                    colore(1.0f, 0.62f, 0.04f, (sceltoOra ? 0.85f : (pulsanteSopra == i ? 0.28f : 0.14f)) * a);
+                    rt->FillRoundedRectangle({rr, 15 * d, 15 * d}, pen);
+                    wchar_t b[16]; swprintf(b, 16, L"%d min", durate[i]);
+                    scrivi(b, fPiccolo, rr, a);
+                }
+                const D2D1_RECT_F ra = tastoTimer(4);
+                if (attivo) colore(1.0f, 0.42f, 0.32f, (pulsanteSopra == 4 ? 1.0f : 0.9f) * a);
+                else colore(1.0f, 0.62f, 0.04f, (pulsanteSopra == 4 ? 1.0f : 0.9f) * a);
+                rt->FillRoundedRectangle({ra, 15 * d, 15 * d}, pen);
+                if (fPiccolo) {
+                    const std::wstring att = attivo ? testi::t(L"Ferma", L"Stop") : testi::t(L"Avvia", L"Start");
+                    colore(0, 0, 0, a);
+                    rt->DrawText(att.c_str(), (UINT32)att.size(), fPiccolo, ra, pen, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    fPiccolo->SetTextAlignment(al);
+                }
                 break;
             }
             case SUONA: {   // timer finito: cerchio arancio che pulsa
