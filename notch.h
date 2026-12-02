@@ -56,6 +56,10 @@ public:
     std::function<void()> clicNotifica;     // clic sulla notifica mostrata: apre l'app
     std::function<void()> chiudiNotifica;   // la x sulla notifica: la toglie
     std::function<void()> notificaFinita;   // la notifica non c'e' piu' (chi la manda puo' passare alla prossima)
+    // isola delle notifiche: l'elenco (dal dock, che ha il banner) e la rimozione di una voce
+    struct Avviso { UINT32 id = 0; std::wstring app, titolo, testo; };
+    std::function<std::vector<Avviso>()> elencoNotifiche;
+    std::function<void(UINT32)> togliNotifica;
 
     bool crea(HINSTANCE inst) {
         WNDCLASSW wc{}; wc.lpfnWndProc = proc; wc.hInstance = inst; wc.lpszClassName = L"FluidWin.Notch";
@@ -169,7 +173,11 @@ public:
         // aggiungeva anche il tempo di prima (R20261121-120306-S3); con 0 invece perdeva quello fra arrivo e primo
         // controllo (R20261121-123420-S3)
         const double ora = adesso();
-        notificaAttiva = true; fineNotifica = ora + 5.5; tControllo = ora;
+        notificaAttiva = true; fineNotifica = ora + 7.0; tControllo = ora;
+        // l'isola mostra l'elenco delle notifiche (se il dock non lo da', resta la notifica singola di prima)
+        aggiornaAvvisi();
+        mostraElenco = !avvisi.empty();
+        fineElenco = ora + 7.0;
         tOnda = adesso();
         bersagli(); anima();
         return true;
@@ -191,7 +199,7 @@ public:
     }
 
 private:
-    enum Scena { ORA, MUSICA, APERTO, VOLUME, NOTIFICA, AVVISO, TIMER, SUONA, SCAFFALE, TIMER_APERTO };
+    enum Scena { ORA, MUSICA, APERTO, VOLUME, NOTIFICA, ELENCO, AVVISO, TIMER, SUONA, SCAFFALE, TIMER_APERTO };
     enum Bordo { CLASSICO, MAREA, ECO, VELO };
     static constexpr double DURATA_ECO = 0.78;
     double tOnda = 0;
@@ -270,6 +278,13 @@ private:
     bool mostraTimer = false;             // isola passata alla schermata del timer (tasto orologio)
     ULONGLONG timerScelto = 300000;       // durata scelta (5 minuti)
     double tUltimoTimer = 0;              // ultimo ridisegno del timer
+    // isola delle notifiche: elenco, x di ogni riga e trascinamento
+    std::vector<Avviso> avvisi;
+    bool mostraElenco = false;
+    double fineElenco = 0, tUltimoElenco = 0;
+    int rigaSopra = -1, rigaTrascinata = -1, xInizio = 0;
+    float dxTrascina = 0;
+    bool trascinando = false;
     bool sopraX = false, mouseDentro = false;
     ULONGLONG tCima = 0;
     // il mouse sopra conta solo col notch fisso: a scomparsa musica e timer li controlla il dock, e passare sopra una
@@ -319,6 +334,7 @@ private:
         if (t < fineVolume) return VOLUME;
         if (t < fineAvviso) return AVVISO;
         if (comodita::timerSuona()) return SUONA;
+        if (mostraElenco) return ELENCO;   // isola delle notifiche (arrivo o campanella)
         if (notificaAttiva) return NOTIFICA;
         if (trascinoSopra || (abilitato ? t < fineScaffale : !scaffale.empty())) return SCAFFALE;
         // col mouse sopra (solo col notch fisso): il timer grande (+1 min e stop), lo scaffale, la musica aperta
@@ -363,6 +379,7 @@ private:
             case APERTO:   w = 460 * d; h = 172 * d; R = 28 * d; break;   // isola (stile Dynamic Island di WacOS)
             case VOLUME:   w = 292 * d; h = 32 * d; R = 14 * d; break;
             case NOTIFICA: w = 372 * d; h = 78 * d; R = 26 * d; break;
+            case ELENCO:   w = 460 * d; h = (34 + (int)std::min<size_t>(4, avvisi.size()) * 74 + 8) * d; R = 28 * d; break;
             case SCAFFALE: w = 372 * d; h = 96 * d; R = 26 * d; break;
             // avviso: largo quanto simbolo e testo con un margine uguale ai due lati (vedi AVVISO in disegna)
             case AVVISO:   w = std::clamp(larghezzaAvviso + (AV_SIMBOLO + AV_SPAZIO + 2 * AV_MARGINE) * d, 150 * d, 372 * d); h = 32 * d; R = 14 * d; break;
@@ -525,10 +542,22 @@ private:
         const RECT zona = zonaFile();
         const bool vicino = !abilitato && modoAtt == NORMALE && tasti && PtInRect(&zona, p);
         if (vicino != sondaFile) { sondaFile = vicino; ridisegnare = true; }
-        cliccabile(modoAtt == NORMALE && (vicino || (giu && (sopraVale() || (scena == NOTIFICA && dentro) || scena == SUONA || scena == SCAFFALE || (tasti && dentro)))));
+        // (dentro: con l'isola alta, il resto della finestra resta trasparente al mouse e non ruba i clic)
+        cliccabile(modoAtt == NORMALE && (vicino || (giu && dentro && (sopraVale() || scena == NOTIFICA || scena == ELENCO || scena == SUONA || scena == SCAFFALE || tasti))));
         // timer: l'anello e il tempo che scende si ridisegnano quattro volte al secondo
         if (scena == TIMER || scena == TIMER_APERTO || scena == SUONA) {
             if (t - tUltimoTimer > 0.25) { tUltimoTimer = t; ridisegnare = true; }
+        }
+        // isola delle notifiche: si chiude da sola (resta ferma col mouse sopra) e si rilegge ogni secondo
+        if (mostraElenco) {
+            if (dentro) fineElenco = t + 2.0;
+            else if (t >= fineElenco) { mostraElenco = false; finisciNotifica(); bersagli(); ridisegnare = true; }
+            else if (t - tUltimoElenco > 1.0) {
+                tUltimoElenco = t;
+                aggiornaAvvisi();
+                if (avvisi.empty()) { mostraElenco = false; finisciNotifica(); bersagli(); }
+                ridisegnare = true;
+            }
         }
         const int prima = scena;
         bersagli();
@@ -592,6 +621,69 @@ private:
         return x > L + w - 40 * dpi && x < L + w && y < 38 * dpi;
     }
 
+    // ---- isola delle notifiche ----
+    void aggiornaAvvisi() {
+        avvisi.clear();
+        if (elencoNotifiche) avvisi = elencoNotifiche();
+        if (avvisi.size() > 4) avvisi.resize(4);
+    }
+    void apriElenco() {
+        aggiornaAvvisi();
+        if (avvisi.empty()) { if (clicNotifiche) clicNotifiche(); return; }   // niente da mostrare: il centro notifiche
+        mostraElenco = true; fineElenco = adesso() + 8.0;
+        bersagli(); anima();
+    }
+    // righe dell'elenco (le stesse misure di elencoScena): y0 = 34, altezza 66, passo 74
+    int rigaIn(int x, int y) const {
+        const float d = dpi;
+        float w, h, R; misura(ELENCO, w, h, R);
+        const float L = sinistra(ELENCO);
+        if (x < L || x > L + w) return -1;
+        for (int i = 0; i < (int)avvisi.size() && i < 4; i++) {
+            const float y0 = 34 * d + i * 74 * d;
+            if (y >= y0 && y < y0 + 66 * d) return i;
+        }
+        return -1;
+    }
+    bool sullaXAvviso(int i, int x, int y) const {
+        const float d = dpi;
+        float w, h, R; misura(ELENCO, w, h, R);
+        const float L = sinistra(ELENCO);
+        const float cx = L + w - 22 * d, cy = 34 * d + i * 74 * d + 21 * d;
+        return std::hypot(x - cx, y - cy) <= 14 * d;
+    }
+    void togliAvviso(int i) {
+        if (i < 0 || i >= (int)avvisi.size()) return;
+        const UINT32 id = avvisi[i].id;
+        avvisi.erase(avvisi.begin() + i);
+        if (togliNotifica) togliNotifica(id);
+        rigaSopra = rigaTrascinata = -1; dxTrascina = 0; trascinando = false;
+        fineElenco = adesso() + 6.0;
+        if (avvisi.empty()) { mostraElenco = false; finisciNotifica(); }
+        bersagli(); anima(); ridisegna();
+    }
+    // trascinamento di una riga: oltre la soglia, a sinistra o a destra, la toglie
+    void premiRiga(int x, int y) {
+        if (scena != ELENCO) return;
+        rigaSopra = rigaIn(x, y);
+        if (rigaSopra < 0) return;
+        rigaTrascinata = rigaSopra; trascinando = true; dxTrascina = 0; xInizio = x;
+    }
+    void muoviRiga(int x) {
+        if (!trascinando) return;
+        dxTrascina = (float)(x - xInizio);
+        ridisegna();
+    }
+    void lasciaRiga(int x, int y) {
+        if (!trascinando) return;
+        trascinando = false;
+        const int i = rigaTrascinata;
+        rigaTrascinata = -1;
+        const bool xSu = i >= 0 && sullaXAvviso(i, x, y);
+        if (i >= 0 && (std::fabs(dxTrascina) > 70 * dpi || xSu)) togliAvviso(i);
+        else { dxTrascina = 0; ridisegna(); }
+    }
+
     void clicca(int x, int y) {
         if (scena == SCAFFALE) {
             const int o = oggettoIn(x, y);
@@ -627,9 +719,12 @@ private:
                     mostraTimer = true; timerScelto = 300000; bersagli(); ridisegna();
                     return;
                 }
+                if (ic == 0) {   // campanella: l'elenco delle notifiche dentro l'isola
+                    apriElenco(); ridisegna();
+                    return;
+                }
                 sopra = false; attesa = 0; bersagli();
-                if (ic == 0 && clicNotifiche) clicNotifiche();
-                else if (ic == 1 && clicControllo) clicControllo();
+                if (ic == 1 && clicControllo) clicControllo();
                 else if (ic == 3 && clicDownload) clicDownload();
                 else if (ic == 4 && clicImpostazioni) clicImpostazioni();
                 ridisegna();
@@ -1043,6 +1138,7 @@ private:
             }
             case VOLUME: volumeScena(L, w, h, a); break;
             case NOTIFICA: notificaScena(L, w, h, a); break;
+            case ELENCO: elencoScena(L, w, h, a); break;
         }
     }
 
@@ -1619,6 +1715,62 @@ private:
         }
     }
 
+    // isola delle notifiche: intestazione e fino a 4 schede, ognuna con la sua x. Le righe entrano una dopo l'altra
+    // (scivolando dall'alto) e seguono il dito mentre le si trascina.
+    void elencoScena(float L, float w, float h, float a) {
+        const float d = dpi;
+        scrivi(testi::t(L"Notifiche", L"Notifications"), fPiccolo, {L + 22 * d, 2 * d, L + w - 22 * d, 26 * d}, 0.55f * a);
+        const double t0 = adesso() - tScena;
+        for (int i = 0; i < (int)avvisi.size() && i < 4; i++) {
+            const double q = std::clamp((t0 - 0.04 - i * 0.05) / 0.3, 0.0, 1.0);
+            const float e = (float)(q * q * (3 - 2 * q));
+            const float y0 = 34 * d + i * 74 * d;
+            const float off = (1 - e) * 24 * d + (i == rigaTrascinata ? dxTrascina : 0);
+            const float al = a * e;
+            const D2D1_RECT_F card = {L + 16 * d + off, y0, L + w - 16 * d + off, y0 + 66 * d};
+            colore(1, 1, 1, (i == rigaSopra ? 0.11f : 0.07f) * al);
+            rt->FillRoundedRectangle({card, 16 * d, 16 * d}, pen);
+            const float s = 40 * d;
+            const D2D1_RECT_F av = {card.left + 13 * d, y0 + 13 * d, card.left + 13 * d + s, y0 + 13 * d + s};
+            colore(1, 1, 1, 0.13f * al);
+            rt->FillRoundedRectangle({av, 11 * d, 11 * d}, pen);
+            const std::wstring ini = iniziale(avvisi[i].app);
+            if (!ini.empty() && fGrande) {
+                const DWRITE_TEXT_ALIGNMENT alT = fGrande->GetTextAlignment();
+                const DWRITE_PARAGRAPH_ALIGNMENT paT = fGrande->GetParagraphAlignment();
+                fGrande->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                fGrande->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                scrivi(ini, fGrande, av, 0.85f * al);
+                fGrande->SetTextAlignment(alT); fGrande->SetParagraphAlignment(paT);
+            }
+            const float tx = av.right + 12 * d, tr = card.right - 42 * d;
+            scrivi(avvisi[i].app.empty() ? std::wstring(testi::t(L"Notifica", L"Notification")) : avvisi[i].app,
+                   fPiccolo, {tx, y0 + 9 * d, tr, y0 + 25 * d}, 0.55f * al);
+            scrivi(avvisi[i].titolo, fTitolo, {tx, y0 + 25 * d, tr, y0 + 45 * d}, al);
+            scrivi(avvisi[i].testo, fTesto, {tx, y0 + 45 * d, tr, y0 + 63 * d}, 0.75f * al);
+            const float cx = card.right - 22 * d, cy = y0 + 21 * d;
+            colore(1, 1, 1, (i == rigaSopra ? 0.20f : 0.10f) * al);
+            rt->FillEllipse({{cx, cy}, 11 * d, 11 * d}, pen);
+            colore(1, 1, 1, 0.9f * al);
+            rt->DrawLine({cx - 3.5f * d, cy - 3.5f * d}, {cx + 3.5f * d, cy + 3.5f * d}, pen, 1.5f * d);
+            rt->DrawLine({cx + 3.5f * d, cy - 3.5f * d}, {cx - 3.5f * d, cy + 3.5f * d}, pen, 1.5f * d);
+        }
+    }
+
+    static std::wstring iniziale(const std::wstring& s) {
+        std::wstring ini;
+        for (size_t k = 0; k < s.size() && ini.empty(); k++) {
+            const wchar_t c = s[k];
+            if (c >= 0xD800 && c <= 0xDBFF) {
+                if (k + 1 < s.size() && s[k + 1] >= 0xDC00 && s[k + 1] <= 0xDFFF) ini = s.substr(k, 2);
+                continue;
+            }
+            WORD tipo = 0;
+            if (GetStringTypeW(CT_CTYPE1, &c, 1, &tipo) && (tipo & (C1_ALPHA | C1_DIGIT | C1_PUNCT))) ini.assign(1, (wchar_t)towupper(c));
+        }
+        return ini;
+    }
+
     static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         Notch* n = (Notch*)GetWindowLongPtrW(h, 0);
         if (m == vetro::Battito::io().msg && m) {   // un fotogramma dell'animazione
@@ -1629,13 +1781,24 @@ private:
         switch (m) {
             case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
             case WM_TIMER: if (n && w == 2) n->controlla(); return 0;
-            case WM_LBUTTONDOWN: if (n) { n->premutoX = (short)LOWORD(l); n->premutoY = (short)HIWORD(l) - (int)n->scesa(n->scena); n->premutoS = n->scena == SCAFFALE ? n->oggettoIn(n->premutoX, n->premutoY) : -1; } return 0;
-            case WM_MOUSEMOVE:   // trascinamento fuori dallo scaffale
+            case WM_LBUTTONDOWN: if (n) {
+                n->premutoX = (short)LOWORD(l); n->premutoY = (short)HIWORD(l) - (int)n->scesa(n->scena);
+                n->premutoS = n->scena == SCAFFALE ? n->oggettoIn(n->premutoX, n->premutoY) : -1;
+                n->premiRiga(n->premutoX, n->premutoY);
+                if (n->trascinando) SetCapture(h);   // la riga segue il mouse anche fuori dal notch
+            } return 0;
+            case WM_MOUSEMOVE:   // riga delle notifiche trascinata; trascinamento fuori dallo scaffale
+                if (n) n->muoviRiga((short)LOWORD(l));
                 if (n && n->premutoS != -1 && (w & MK_LBUTTON) && (std::abs((short)LOWORD(l) - n->premutoX) > 5 || std::abs((short)HIWORD(l) - (int)n->scesa(n->scena) - n->premutoY) > 5)) {
                     const int s = n->premutoS; n->premutoS = -1; n->trascinaFuori(s);
                 }
                 return 0;
-            case WM_LBUTTONUP: if (n) { const bool premuto = n->premutoS != -1 || n->scena != SCAFFALE; n->premutoS = -1; if (premuto) n->clicca((short)LOWORD(l), (short)HIWORD(l) - (int)n->scesa(n->scena)); } return 0;
+            case WM_LBUTTONUP: if (n) {
+                n->lasciaRiga((short)LOWORD(l), (short)HIWORD(l) - (int)n->scesa(n->scena));
+                ReleaseCapture();
+                const bool premuto = n->premutoS != -1 || n->scena != SCAFFALE; n->premutoS = -1;
+                if (premuto) n->clicca((short)LOWORD(l), (short)HIWORD(l) - (int)n->scesa(n->scena));
+            } return 0;
             case WM_CLOSE: return 0;
         }
         return DefWindowProcW(h, m, w, l);
