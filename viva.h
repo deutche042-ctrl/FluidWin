@@ -1,8 +1,8 @@
 // Contenuto vivo di una finestra con Windows.Graphics.Capture (API ufficiale di Windows 10 1903+, la stessa di
 // Strumento di cattura e OBS): mentre la si trascina la gelatina mostra la finestra com'e' adesso (video, testo che
 // scorre) invece di una foto ferma. Nessuna iniezione nell'app: e' DWM a passarci le immagini della finestra.
-// Senza bordo giallo (Windows 11) e senza puntatore. Le immagini arrivano sulla stessa GPU del genio e si copiano
-// nella texture della gelatina, senza passare dalla memoria del processore.
+// Senza bordo giallo (solo da Windows 11: vedi bordoSpegnibile) e senza puntatore. Le immagini arrivano sulla stessa
+// GPU del genio e si copiano nella texture della gelatina, senza passare dalla memoria del processore.
 #pragma once
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -46,13 +46,30 @@ inline void chiudi(IUnknown* o) {
     if (SUCCEEDED(o->QueryInterface(__uuidof(ABI::Windows::Foundation::IClosable), (void**)&c))) { c->Close(); c->Release(); }
 }
 
+// Build di Windows (RtlGetVersion: GetVersionEx mentirebbe senza un manifest nel processo)
+inline unsigned buildWindows() {
+    static const unsigned v = [] {
+        auto rtl = (LONG (WINAPI*)(OSVERSIONINFOW*))GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+        OSVERSIONINFOW o{}; o.dwOSVersionInfoSize = sizeof(o);
+        return (unsigned)(rtl && rtl(&o) == 0 ? o.dwBuildNumber : 0);
+    }();
+    return v;
+}
+
+// Il bordo giallo che Windows disegna attorno alla finestra catturata si spegne con
+// IGraphicsCaptureSession3::IsBorderRequired, presente solo da Windows 10 build 20348 (api contract v12, Windows 11).
+// Su Windows 10 21H2 e precedenti non c'e' modo di toglierlo: li' il contenuto vivo resta spento e si usa la foto
+// (il ripiego c'e' gia'): l'animazione resta identica, senza il bordo.
+inline bool bordoSpegnibile() { return buildWindows() >= 20348; }
+
 // Windows.Graphics.Capture c'e' su questo sistema (una volta sola)
 inline bool supportata() {
     static int s = -1;
     if (s < 0) {
         s = 0;
         WGC::IGraphicsCaptureSessionStatics* st = nullptr;
-        if (SUCCEEDED(fabbrica(L"Windows.Graphics.Capture.GraphicsCaptureSession", __uuidof(WGC::IGraphicsCaptureSessionStatics), (void**)&st))) {
+        if (bordoSpegnibile() &&
+            SUCCEEDED(fabbrica(L"Windows.Graphics.Capture.GraphicsCaptureSession", __uuidof(WGC::IGraphicsCaptureSessionStatics), (void**)&st))) {
             boolean si = false;
             if (SUCCEEDED(st->IsSupported(&si)) && si) s = 1;
             st->Release();
@@ -68,7 +85,7 @@ public:
     // Avvia la cattura della finestra h con la GPU dev. false: non supportata o rifiutata (resta la foto)
     bool avvia(ID3D11Device* dev, HWND h) {
         ferma();
-        if (!dev || !IsWindow(h) || !supportata()) return false;
+        if (!dev || !IsWindow(h) || !supportata()) return fallita();
         IDXGIDevice* dd = nullptr;
         if (FAILED(dev->QueryInterface(__uuidof(IDXGIDevice), (void**)&dd))) return false;
         IInspectable* ins = nullptr;
@@ -98,8 +115,15 @@ public:
         // senza puntatore e senza il bordo giallo (le app desktop non impacchettate possono farlo senza chiedere)
         WGC::IGraphicsCaptureSession2* s2 = nullptr;
         if (SUCCEEDED(sessione->QueryInterface(__uuidof(WGC::IGraphicsCaptureSession2), (void**)&s2))) { s2->put_IsCursorCaptureEnabled(false); s2->Release(); }
+        // bordo giallo: se non si riesce a spegnerlo davvero (Windows vecchio, accesso negato, o un'altra app che lo
+        // richiede) meglio niente contenuto vivo della foto: il bordo non deve comparire
         WGC::IGraphicsCaptureSession3* s3 = nullptr;
-        if (SUCCEEDED(sessione->QueryInterface(__uuidof(WGC::IGraphicsCaptureSession3), (void**)&s3))) { s3->put_IsBorderRequired(false); s3->Release(); }
+        if (FAILED(sessione->QueryInterface(__uuidof(WGC::IGraphicsCaptureSession3), (void**)&s3)) || !s3) return fallita();
+        s3->put_IsBorderRequired(false);
+        boolean bordo = true;
+        const HRESULT hb = s3->get_IsBorderRequired(&bordo);
+        s3->Release();
+        if (FAILED(hb) || bordo) return fallita();
         if (FAILED(sessione->StartCapture())) return fallita();
         // si avvia in un thread a parte e si usa dal thread principale: gli oggetti devono essere "agili"
         // (utilizzabili da qualsiasi thread). Quelli di Windows.Graphics.Capture lo sono; se un giorno non lo fossero,
