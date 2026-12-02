@@ -760,7 +760,7 @@ private:
     }
 
     void superficie() {
-        const int w = (int)std::round((abilitato ? 480 : 560) * dpi), h = (int)std::round((abilitato ? 184 : 100) * dpi);
+        const int w = (int)std::round((abilitato ? 480 : 560) * dpi), h = (int)std::round((abilitato ? 360 : 100) * dpi);
         if (rt && w == W2 && h == H2) return;
         libera();
         W2 = w; H2 = h;
