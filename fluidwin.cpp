@@ -4959,6 +4959,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         return v;
     };
     gDock.ilNotch().togliNotifica = [](UINT32 id) { gBanner.rimuoviNotifica(id); };
+    gDock.ilNotch().apriNotifica = [](UINT32 id) { gBanner.apriNotifica(id); };
     gDock.ilNotch().notificaFinita = []() { if (gLog) logf("notifica: il notch ha finito (stato %d)", gBanner.statoOra()); gBanner.notchFinito(); };
     gBanner.registro = [](const char* s) { if (gLog) logf("%s", s); };
     gBanner.notchOccupato = []() { return gDockOk && gDock.ilNotch().notificaInCorso(); };
