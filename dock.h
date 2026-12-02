@@ -476,8 +476,20 @@ public:
         if (!seconda) return false;
         if (!creaLauncher(inst)) return false;
         avvisiRisparmio = RegisterPowerSettingNotification(icone, &guidRisparmio, DEVICE_NOTIFY_WINDOW_HANDLE);
-        notch.clic = [this] { apriCentro(P_NOTIFICHE); };   // un clic sul notch: le notifiche
+        // isola (mouse sopra il notch): i tasti in cima. Un clic sul notch non apre piu' notifiche e calendario:
+        // notifiche e centro di controllo si aprono dalla campanella e dai cursori
+        notch.clic = nullptr;
         notch.apriMusica = [this](const std::wstring& a) { apriAppMusica(a); };   // un clic sulla musica: la sua app
+        notch.clicNotifiche = [this] { apriCentro(P_NOTIFICHE); };
+        notch.clicControllo = [this] { apriCentro(P_CONTROLLO); };
+        notch.clicImpostazioni = [this] { if (impostazioni) impostazioni(nullptr); };
+        notch.clicDownload = [] {
+            PWSTR p = nullptr;
+            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &p))) {
+                ShellExecuteW(nullptr, L"open", p, nullptr, nullptr, SW_SHOWNORMAL);
+                CoTaskMemFree(p);
+            }
+        };
         notch.crea(inst);
         bersaglioDrop.d = this;
         { const HRESULT hr = RegisterDragDrop(icone, &bersaglioDrop);   // file trascinati sul cestino (serve OleInitialize)
