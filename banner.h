@@ -200,13 +200,23 @@ public:
     size_t inCoda() const { return coda.size(); }
     ULONGLONG ultimaLettura() const { return tLettura; }
 
+    // Le ultime notifiche mostrate, dalla piu' recente: le usa l'isola delle notifiche nel notch (elenco, x,
+    // trascinamento). Restano finche' Windows le tiene (o finche' non si tolgono da li').
+    std::vector<notifiche::Notifica> recentiViste() const { return std::vector<notifiche::Notifica>(recenti.begin(), recenti.end()); }
+    void rimuoviNotifica(UINT32 id) {
+        lettore.rimuovi(id);
+        recenti.erase(std::remove_if(recenti.begin(), recenti.end(), [&](const notifiche::Notifica& n) { return n.id == id; }), recenti.end());
+        coda.erase(std::remove_if(coda.begin(), coda.end(), [&](const notifiche::Notifica& n) { return n.id == id; }), coda.end());
+        if (attuale.id == id) attuale = notifiche::Notifica{};
+    }
+
     // dal notch: la notifica mostrata e' sparita (si passa alla prossima), clic per aprirla, x per toglierla
     void notchFinito() { if (stato == 4) { stato = 0; if (attivo && !coda.empty()) entra(); } }
     void apriAttuale() {
         if (!attuale.aumid.empty()) ShellExecuteW(nullptr, L"open", (L"shell:AppsFolder\\" + attuale.aumid).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        lettore.rimuovi(attuale.id);
+        rimuoviNotifica(attuale.id);
     }
-    void togliAttuale() { lettore.rimuovi(attuale.id); }
+    void togliAttuale() { rimuoviNotifica(attuale.id); }
     // all'uscita, dal thread principale (quello che usa 'lettore') e prima della fine di COM (R20261113-010114-S5)
     void chiudiLettore() { lettore.chiudi(); }
 
@@ -272,6 +282,7 @@ private:
     notifiche::Lettore lettore;
     std::unordered_set<UINT32> viste;
     std::deque<notifiche::Notifica> coda;
+    std::deque<notifiche::Notifica> recenti;   // le ultime mostrate (per l'isola delle notifiche)
     notifiche::Notifica attuale;
     ID2D1Bitmap* icona = nullptr;
     IDWriteTextFormat *fApp = nullptr, *fTitolo = nullptr, *fTesto = nullptr;
@@ -360,6 +371,7 @@ private:
         // in coda solo quelle ancora presenti in Windows: una ritirata dall'app intanto non deve piu' comparire (S9)
         if (completa) {
             coda.erase(std::remove_if(coda.begin(), coda.end(), [&](const notifiche::Notifica& n) { return !ora.count(n.id); }), coda.end());
+            recenti.erase(std::remove_if(recenti.begin(), recenti.end(), [&](const notifiche::Notifica& n) { return !ora.count(n.id); }), recenti.end());
             viste = std::move(ora);
         } else viste.insert(ora.begin(), ora.end());
         // Dopo una prima lettura parziale le voci saltate comparirebbero poi come nuove: fino a una lista completa vale
@@ -393,6 +405,9 @@ private:
         if (silenzio && silenzio()) { coda.clear(); return; }
         if (coda.empty()) return;
         attuale = coda.front(); coda.pop_front();
+        recenti.erase(std::remove_if(recenti.begin(), recenti.end(), [&](const notifiche::Notifica& n) { return n.id == attuale.id; }), recenti.end());
+        recenti.push_front(attuale);
+        while (recenti.size() > 4) recenti.pop_back();
         if (nelNotch) {   // dal notch, se si vede
             std::vector<UINT> px; int iw = 0, ih = 0;
             iconaPer(attuale, px, iw, ih);
