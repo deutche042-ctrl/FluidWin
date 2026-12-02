@@ -15,6 +15,7 @@
 #include "raggio.h"
 #include "fabbriche.h"
 #include "testi.h"   // direzione del testo (arabo)
+#include "vetro.h"   // senzaBackdropDwm/acrilico10/angoli10 (Windows 10: il menu senza DWM resterebbe trasparente)
 #include <d2d1.h>
 #include <dwrite.h>
 #include <string>
@@ -310,6 +311,9 @@ private:
         int tipo = 3; DwmSetWindowAttribute(fin, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &tipo, sizeof(tipo));
         int angoli = raggio::preferenzaDwm(); DwmSetWindowAttribute(fin, DWMWA_WINDOW_CORNER_PREFERENCE, &angoli, sizeof(angoli));   // (impostazione "Angoli")
         BOOL niente = TRUE; DwmSetWindowAttribute(fin, DWMWA_TRANSITIONS_FORCEDISABLED, &niente, sizeof(niente));
+        // Windows 10: il backdrop di DWM (38) non c'e' e il menu resterebbe una finestra trasparente (testo nudo sopra
+        // il pannello). Acrilico vero e angoli con la regione, come i pannelli.
+        if (vetro::senzaBackdropDwm()) { vetro::acrilico10(fin, scuro, 0.85f); vetro::angoli10(fin, raggio::vetro() * dpi); }
         f2d = fabbrica2d();
         if (!f2d || !fdw) return;
         f2d->CreateHwndRenderTarget(D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
@@ -335,6 +339,7 @@ private:
         const int y = std::max((int)al.top, std::min(y0, (int)al.bottom - h));
         if (alfa < 255) posa(1);   // (se l'apertura non era finita, la si chiude qui)
         SetWindowPos(fin, HWND_TOPMOST, x0, y, W, h, SWP_NOACTIVATE);
+        if (vetro::senzaBackdropDwm()) vetro::angoli10(fin, raggio::vetro() * dpi);   // la misura e' cambiata
         H = h;
         scorri = std::min(scorri, maxScorri());
         if (rt) rt->Resize(D2D1::SizeU(W, H));
