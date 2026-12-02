@@ -665,11 +665,11 @@ private:
         const float cx = L + w - 38 * d + off, cy = 34 * d + i * 74 * d + 21 * d;
         return std::hypot(x - cx, y - cy) <= 14 * d;
     }
-    void togliAvviso(int i) {
+    void togliAvviso(int i, bool avvisa = true) {
         if (i < 0 || i >= (int)avvisi.size()) return;
         const UINT32 id = avvisi[i].id;
         avvisi.erase(avvisi.begin() + i);
-        if (togliNotifica) togliNotifica(id);
+        if (avvisa && togliNotifica) togliNotifica(id);   // (apriNotifica la toglie gia' lei)
         rigaSopra = rigaTrascinata = -1; dxTrascina = 0; trascinando = false;
         fineElenco = adesso() + 6.0;
         if (avvisi.empty()) { mostraElenco = false; finisciNotifica(); }
@@ -677,6 +677,7 @@ private:
     }
     // trascinamento di una riga: oltre la soglia, a sinistra o a destra, la toglie
     void premiRiga(int x, int y) {
+        clickConsumato = false;   // ogni gesto nuovo riparte da zero
         if (scena != ELENCO) return;
         rigaSopra = rigaIn(x, y);
         if (rigaSopra < 0) return;
@@ -694,15 +695,24 @@ private:
     void lasciaRiga(int x, int y) {
         if (!trascinando) return;
         trascinando = false;
+        const float dx = dxTrascina;
         int i = -1;   // l'elenco puo' essersi riletto: si cerca l'id trascinato, non l'indice
         for (size_t k = 0; k < avvisi.size(); k++) if (avvisi[k].id == idTrascinata) i = (int)k;
         rigaTrascinata = i;
         const bool xSu = i >= 0 && sullaXAvviso(i, x, y);
-        const bool togli = i >= 0 && (std::fabs(dxTrascina) > 70 * dpi || xSu);
         rigaTrascinata = -1;
         idTrascinata = 0;
-        if (togli) { clickConsumato = true; togliAvviso(i); }
-        else { dxTrascina = 0; ridisegna(); }
+        clickConsumato = true;   // il clic che segue non deve fare altro: decide questa funzione
+        if (i < 0) { dxTrascina = 0; ridisegna(); return; }   // sparita mentre la si trascinava
+        if (xSu || std::fabs(dx) > 70 * dpi) { dxTrascina = 0; togliAvviso(i); return; }   // x o trascinamento: via
+        if (std::fabs(dx) <= 4 * dpi) {   // tocco: apre l'app (apriNotifica la toglie gia' lei)
+            const UINT32 id = avvisi[i].id;
+            dxTrascina = 0;
+            if (apriNotifica) { apriNotifica(id); togliAvviso(i, false); }
+            else togliAvviso(i);
+            return;
+        }
+        dxTrascina = 0; ridisegna();   // trascinamento corto: torna a posto, niente clic
     }
     // il mouse ha perso la cattura (un'altra finestra l'ha presa): il trascinamento si annulla
     void annullaTrascina() {
@@ -713,13 +723,7 @@ private:
 
     void clicca(int x, int y) {
         if (scena == ELENCO) {
-            if (clickConsumato) { clickConsumato = false; return; }   // tolta con la x o col trascinamento
-            const int i = rigaIn(x, y);
-            if (i >= 0 && i < (int)avvisi.size()) {
-                const UINT32 id = avvisi[i].id;
-                if (apriNotifica) apriNotifica(id);
-                togliAvviso(i);
-            }
+            clickConsumato = false;   // le schede le gestisce lasciaRiga (tocco, x, trascinamento)
             return;
         }
         if (scena == SCAFFALE) {
@@ -1832,7 +1836,7 @@ private:
                 return 0;
             case WM_LBUTTONUP: if (n) {
                 n->lasciaRiga((short)LOWORD(l), (short)HIWORD(l) - (int)n->scesa(n->scena));
-                ReleaseCapture();
+                if (GetCapture() == h) ReleaseCapture();
                 const bool premuto = n->premutoS != -1 || n->scena != SCAFFALE; n->premutoS = -1;
                 if (premuto) n->clicca((short)LOWORD(l), (short)HIWORD(l) - (int)n->scesa(n->scena));
             } return 0;
