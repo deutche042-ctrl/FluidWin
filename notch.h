@@ -46,6 +46,9 @@ namespace notch {
 // visibile e sfumava solo col mouse vicino: coprendo il film dava fastidio, ora sparisce come con i giochi
 enum Modo { NORMALE = 0, NASCOSTO = 2 };
 
+// una voce dell'isola delle notifiche (id di Windows, app, titolo, testo)
+struct Avviso { UINT32 id = 0; std::wstring app, titolo, testo; };
+
 class Notch {
 public:
     inline static void (*registroScaffale)(const char*, unsigned long) = nullptr;
@@ -57,7 +60,6 @@ public:
     std::function<void()> chiudiNotifica;   // la x sulla notifica: la toglie
     std::function<void()> notificaFinita;   // la notifica non c'e' piu' (chi la manda puo' passare alla prossima)
     // isola delle notifiche: l'elenco (dal dock, che ha il banner) e la rimozione di una voce
-    struct Avviso { UINT32 id = 0; std::wstring app, titolo, testo; };
     std::function<std::vector<Avviso>()> elencoNotifiche;
     std::function<void(UINT32)> togliNotifica;
 
