@@ -4948,6 +4948,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     };
     gDock.ilNotch().clicNotifica = []() { gBanner.apriAttuale(); };
     gDock.ilNotch().chiudiNotifica = []() { gBanner.togliAttuale(); };
+    // isola delle notifiche: l'elenco che il notch disegna (campanella e arrivo) e la x/il trascinamento che tolgono
+    gDock.ilNotch().elencoNotifiche = [] {
+        std::vector<notch::Avviso> v;
+        if (!gBanner.attivo) return v;
+        for (const auto& n : gBanner.recentiViste()) {
+            notch::Avviso a; a.id = n.id; a.app = n.app; a.titolo = n.titolo; a.testo = n.testo;
+            v.push_back(std::move(a));
+        }
+        return v;
+    };
+    gDock.ilNotch().togliNotifica = [](UINT32 id) { gBanner.rimuoviNotifica(id); };
     gDock.ilNotch().notificaFinita = []() { if (gLog) logf("notifica: il notch ha finito (stato %d)", gBanner.statoOra()); gBanner.notchFinito(); };
     gBanner.registro = [](const char* s) { if (gLog) logf("%s", s); };
     gBanner.notchOccupato = []() { return gDockOk && gDock.ilNotch().notificaInCorso(); };
