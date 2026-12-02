@@ -62,6 +62,7 @@ public:
     // isola delle notifiche: l'elenco (dal dock, che ha il banner) e la rimozione di una voce
     std::function<std::vector<Avviso>()> elencoNotifiche;
     std::function<void(UINT32)> togliNotifica;
+    std::function<void(UINT32)> apriNotifica;   // clic sulla scheda: apre l'app e la toglie
 
     bool crea(HINSTANCE inst) {
         WNDCLASSW wc{}; wc.lpfnWndProc = proc; wc.hInstance = inst; wc.lpszClassName = L"FluidWin.Notch";
@@ -118,7 +119,11 @@ public:
     void modo(int m) {
         if (m == modoAtt) return;
         modoAtt = m;
-        if (m != NORMALE) { sopra = false; attesa = 0; finisciNotifica(); }   // sopra un'app a schermo intero niente notifiche
+        if (m != NORMALE) {   // sopra un'app a schermo intero niente notifiche
+            sopra = false; attesa = 0; mostraElenco = false;
+            trascinando = false; rigaTrascinata = -1; dxTrascina = 0; idTrascinata = 0;
+            finisciNotifica();
+        }
         visibilita();
         cliccabile(false);
         bersagli(); ridisegna();
@@ -178,7 +183,7 @@ public:
         notificaAttiva = true; fineNotifica = ora + 7.0; tControllo = ora;
         // l'isola mostra l'elenco delle notifiche (se il dock non lo da', resta la notifica singola di prima)
         aggiornaAvvisi();
-        mostraElenco = !avvisi.empty();
+        mostraElenco = abilitato && !avvisi.empty();   // (notch spento: resta la notifica singola, che sta nei 100 px)
         fineElenco = ora + 7.0;
         tOnda = adesso();
         bersagli(); anima();
@@ -287,6 +292,9 @@ private:
     int rigaSopra = -1, rigaTrascinata = -1, xInizio = 0;
     float dxTrascina = 0;
     bool trascinando = false;
+    UINT32 idTrascinata = 0;              // la voce trascinata (l'indice cambia se l'elenco si rilegge)
+    bool clickConsumato = false;          // x o trascinamento: il clic che segue non deve aprire nulla
+    double tUltimoMuovi = 0;              // ultimo ridisegno durante il trascinamento
     bool sopraX = false, mouseDentro = false;
     ULONGLONG tCima = 0;
     // il mouse sopra conta solo col notch fisso: a scomparsa musica e timer li controlla il dock, e passare sopra una
@@ -311,6 +319,7 @@ private:
         } else {
             KillTimer(fin, 2); vetro::fermaBattito(fin, 1); animando = false;
             sopra = false; attesa = 0; cliccabile(false);
+            mostraElenco = false; trascinando = false; rigaTrascinata = -1; dxTrascina = 0; idTrascinata = 0;
             finisciNotifica(); fineVolume = 0; fineAvviso = 0;
             ShowWindow(fin, SW_HIDE);
         }
@@ -336,7 +345,7 @@ private:
         if (t < fineVolume) return VOLUME;
         if (t < fineAvviso) return AVVISO;
         if (comodita::timerSuona()) return SUONA;
-        if (mostraElenco) return ELENCO;   // isola delle notifiche (arrivo o campanella)
+        if (mostraElenco && abilitato) return ELENCO;   // isola delle notifiche (arrivo o campanella; solo col notch acceso)
         if (notificaAttiva) return NOTIFICA;
         if (trascinoSopra || (abilitato ? t < fineScaffale : !scaffale.empty())) return SCAFFALE;
         // col mouse sopra (solo col notch fisso): il timer grande (+1 min e stop), lo scaffale, la musica aperta
@@ -552,9 +561,9 @@ private:
         }
         // isola delle notifiche: si chiude da sola (resta ferma col mouse sopra) e si rilegge ogni secondo
         if (mostraElenco) {
-            if (dentro) fineElenco = t + 2.0;
+            if (dentro || trascinando) fineElenco = t + 2.0;   // (anche mentre si trascina fuori dalla forma)
             else if (t >= fineElenco) { mostraElenco = false; finisciNotifica(); bersagli(); ridisegnare = true; }
-            else if (t - tUltimoElenco > 1.0) {
+            else if (!trascinando && t - tUltimoElenco > 1.0) {
                 tUltimoElenco = t;
                 aggiornaAvvisi();
                 if (avvisi.empty()) { mostraElenco = false; finisciNotifica(); bersagli(); }
@@ -630,6 +639,7 @@ private:
         if (avvisi.size() > 4) avvisi.resize(4);
     }
     void apriElenco() {
+        if (!abilitato) { if (clicNotifiche) clicNotifiche(); return; }   // notch spento: il centro notifiche
         aggiornaAvvisi();
         if (avvisi.empty()) { if (clicNotifiche) clicNotifiche(); return; }   // niente da mostrare: il centro notifiche
         mostraElenco = true; fineElenco = adesso() + 8.0;
@@ -651,7 +661,8 @@ private:
         const float d = dpi;
         float w, h, R; misura(ELENCO, w, h, R);
         const float L = sinistra(ELENCO);
-        const float cx = L + w - 22 * d, cy = 34 * d + i * 74 * d + 21 * d;
+        const float off = (i == rigaTrascinata ? dxTrascina : 0);   // la x si muove con la scheda
+        const float cx = L + w - 38 * d + off, cy = 34 * d + i * 74 * d + 21 * d;
         return std::hypot(x - cx, y - cy) <= 14 * d;
     }
     void togliAvviso(int i) {
@@ -670,23 +681,47 @@ private:
         rigaSopra = rigaIn(x, y);
         if (rigaSopra < 0) return;
         rigaTrascinata = rigaSopra; trascinando = true; dxTrascina = 0; xInizio = x;
+        idTrascinata = avvisi[rigaSopra].id;
     }
     void muoviRiga(int x) {
         if (!trascinando) return;
         dxTrascina = (float)(x - xInizio);
+        const double t = adesso();
+        if (t - tUltimoMuovi < 0.016) return;   // (non un ridisegno a ogni pixel di movimento)
+        tUltimoMuovi = t;
         ridisegna();
     }
     void lasciaRiga(int x, int y) {
         if (!trascinando) return;
         trascinando = false;
-        const int i = rigaTrascinata;
-        rigaTrascinata = -1;
+        int i = -1;   // l'elenco puo' essersi riletto: si cerca l'id trascinato, non l'indice
+        for (size_t k = 0; k < avvisi.size(); k++) if (avvisi[k].id == idTrascinata) i = (int)k;
+        rigaTrascinata = i;
         const bool xSu = i >= 0 && sullaXAvviso(i, x, y);
-        if (i >= 0 && (std::fabs(dxTrascina) > 70 * dpi || xSu)) togliAvviso(i);
+        const bool togli = i >= 0 && (std::fabs(dxTrascina) > 70 * dpi || xSu);
+        rigaTrascinata = -1;
+        idTrascinata = 0;
+        if (togli) { clickConsumato = true; togliAvviso(i); }
         else { dxTrascina = 0; ridisegna(); }
+    }
+    // il mouse ha perso la cattura (un'altra finestra l'ha presa): il trascinamento si annulla
+    void annullaTrascina() {
+        if (!trascinando) return;
+        trascinando = false; rigaTrascinata = -1; dxTrascina = 0; idTrascinata = 0;
+        ridisegna();
     }
 
     void clicca(int x, int y) {
+        if (scena == ELENCO) {
+            if (clickConsumato) { clickConsumato = false; return; }   // tolta con la x o col trascinamento
+            const int i = rigaIn(x, y);
+            if (i >= 0 && i < (int)avvisi.size()) {
+                const UINT32 id = avvisi[i].id;
+                if (apriNotifica) apriNotifica(id);
+                togliAvviso(i);
+            }
+            return;
+        }
         if (scena == SCAFFALE) {
             const int o = oggettoIn(x, y);
             if (o == SVUOTA) { svuotaScaffale(); bersagli(); }
@@ -1801,6 +1836,7 @@ private:
                 const bool premuto = n->premutoS != -1 || n->scena != SCAFFALE; n->premutoS = -1;
                 if (premuto) n->clicca((short)LOWORD(l), (short)HIWORD(l) - (int)n->scesa(n->scena));
             } return 0;
+            case WM_CAPTURECHANGED: if (n) n->annullaTrascina(); return 0;
             case WM_CLOSE: return 0;
         }
         return DefWindowProcW(h, m, w, l);
