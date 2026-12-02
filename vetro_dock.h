@@ -173,8 +173,8 @@ public:
         // "FAILED(ultimo = ...) ||", che clang-tidy segnala come assegnazione dentro l'if)
         auto ok = [this](HRESULT r) { ultimo = r; return SUCCEEDED(r); };
         if (w != ultimoW || h != ultimoH) {
-            if (!ok(visual->put_Size({float(w),float(h)})) ||
-                !ok(clip->put_Right(float(w))) || !ok(clip->put_Bottom(float(h)))) return false;
+            if (!ok(visual->put_Size({float(w),float(h)}))) return false;
+            if (clip && (!ok(clip->put_Right(float(w))) || !ok(clip->put_Bottom(float(h))))) return false;
             ultimoW = w; ultimoH = h;
         }
         if (x != ultimoX || y != ultimoY) {
@@ -183,9 +183,11 @@ public:
         }
         raggio = std::clamp(raggio, 0.f, std::min(w,h)*0.5f);
         if (raggio != ultimoRaggio) {
-            const abi::Vector2 rr{raggio,raggio};
-            if (!ok(clip->put_TopLeftRadius(rr)) || !ok(clip->put_TopRightRadius(rr)) ||
-                !ok(clip->put_BottomLeftRadius(rr)) || !ok(clip->put_BottomRightRadius(rr))) return false;
+            if (clip) {
+                const abi::Vector2 rr{raggio,raggio};
+                if (!ok(clip->put_TopLeftRadius(rr)) || !ok(clip->put_TopRightRadius(rr)) ||
+                    !ok(clip->put_BottomLeftRadius(rr)) || !ok(clip->put_BottomRightRadius(rr))) return false;
+            }
             ultimoRaggio = raggio;
         }
         return true;
@@ -268,13 +270,20 @@ private:
         ComPtr<IInspectable> parametro;
         if (!ok(obj.As(&compositor)) || !ok(obj->QueryInterface(iidDesktop, reinterpret_cast<void**>(desktop.GetAddressOf()))) ||
             !ok(obj->QueryInterface(iidCompositor2, reinterpret_cast<void**>(pennelli.GetAddressOf()))) ||
-            !ok(obj->QueryInterface(iidCompositor7, reinterpret_cast<void**>(geometria.GetAddressOf()))) ||
             !ok(desktop->CreateDesktopWindowTarget(h, TRUE, &destinazione)) ||
             !ok(destinazione.As(&target)) || !ok(pennelli->CreateBackdropBrush(&pennello)) ||
             !ok(pennello.As(&sfondo)) || !ok(compositor->CreateSpriteVisual(&sprite)) ||
-            !ok(sprite.As(&visual)) || !ok(geometria->CreateRectangleClip(&clip)) ||
-            !ok(clip.As(&forma)) || !ok(visual->put_Clip(forma.Get())) ||
-            !ok(target->put_Root(visual.Get()))) return hr;
+            !ok(sprite.As(&visual)) || !ok(target->put_Root(visual.Get()))) return hr;
+        // Angoli: RectangleClip c'e' solo da Windows 10 build 20348. Prima il ritaglio si salta e gli angoli li da' la
+        // regione della finestra (SetWindowRgn, vedi dock.h): il backdrop riempie il rettangolo e la regione lo taglia.
+        if (SUCCEEDED(obj->QueryInterface(iidCompositor7, reinterpret_cast<void**>(geometria.GetAddressOf()))) &&
+            geometria && SUCCEEDED(geometria->CreateRectangleClip(&clip)) && clip &&
+            SUCCEEDED(clip.As(&forma)) && SUCCEEDED(visual->put_Clip(forma.Get()))) {
+            // ritaglio pronto
+        } else {
+            clip.Reset(); forma.Reset(); geometria.Reset(); ultimoRaggio = -1;
+        }
+        hr = S_OK;
         if (!ok(RoGetActivationFactory(HStringReference(L"Windows.Foundation.PropertyValue").Get(),
                              __uuidof(f::IPropertyValueStatics), reinterpret_cast<void**>(box.GetAddressOf()))) ||
             !ok(RoGetActivationFactory(HStringReference(L"Windows.UI.Composition.CompositionEffectSourceParameter").Get(),
