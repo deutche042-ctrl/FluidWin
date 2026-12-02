@@ -1,0 +1,65 @@
+name: build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows x64 (UCRT64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: MSYS2 (UCRT64 + GCC)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+
+      - name: Toolchain info
+        shell: msys2 {0}
+        run: |
+          g++ --version
+          windres --version | head -n 1
+          echo "prefix: $MINGW_PREFIX"
+
+      - name: Build FluidWin.exe
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          windres icona.rc -O coff -o icona.o
+          g++ -O2 -std=gnu++20 -Wall -municode -mwindows fluidwin.cpp icona.o -o FluidWin.exe \
+            -ld3d11 -ldxgi -ldcomp -ld3dcompiler -ld2d1 -ldwrite -ldwmapi -luser32 -lgdi32 \
+            -lshell32 -lole32 -loleaut32 -lversion -lpropsys -luuid -liphlpapi -lwindowscodecs \
+            -lruntimeobject -lpowrprof -lshlwapi -lshcore -lsetupapi -lwinmm -ldxva2 -lwinhttp \
+            -lcomdlg32 -lbcrypt -static
+          ls -lh FluidWin.exe
+
+      - name: Upload FluidWin.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: FluidWin-x64-${{ github.sha }}
+          path: FluidWin.exe
+          retention-days: 14
+
+      - name: Publish release (tags v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: FluidWin.exe
+          generate_release_notes: true
