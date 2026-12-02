@@ -120,7 +120,6 @@ public:
     int W = 0, H = 0;
     float dpi = 1;
     bool scuro = false;
-    bool acrilicoWin10 = false;   // su Windows 10 l'acrilico c'e' (e allora servono gli angoli con la regione)
 
     // angoli: preferenza di DWM (1 = squadrati, 2 = arrotondati, 3 = piccoli); attivabile: prende la tastiera
     // inCima: sempre sopra le altre finestre (indicatori, pannelli); senza, e' una finestra normale (impostazioni)
@@ -140,9 +139,9 @@ public:
         MARGINS mg{-1, -1, -1, -1}; DwmExtendFrameIntoClientArea(fin, &mg);
         BOOL sc = scuro; DwmSetWindowAttribute(fin, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &sc, sizeof(sc));
         int tipo = acrilico ? 3 : 1; DwmSetWindowAttribute(fin, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &tipo, sizeof(tipo));
-        // Windows 10: acrilico con SetWindowCompositionAttribute. Solo dove c'e' il vetro (la regione degli angoli si
-        // paga a ogni cambio di misura: le finestre che si animano la saltano, vedi posiziona)
-        if (senzaBackdropDwm() && acrilico) { acrilico10(fin, scuro, 0.78f); acrilicoWin10 = true; }
+        // Windows 10: acrilico con SetWindowCompositionAttribute. Le finestre che si animano lo chiedono spento (il blur
+        // dietro, ricalcolato a ogni misura, faceva scattare le anteprime); gli angoli tondi restano, vedi posiziona.
+        if (senzaBackdropDwm() && acrilico) acrilico10(fin, scuro, 0.78f);
         if (angoli == 2) raggio::registra(fin);   // angoli normali: quelli dell'impostazione "Angoli" (anche cambiandola dopo)
         else DwmSetWindowAttribute(fin, DWMWA_WINDOW_CORNER_PREFERENCE, &angoli, sizeof(angoli));
         BOOL niente = TRUE; DwmSetWindowAttribute(fin, DWMWA_TRANSITIONS_FORCEDISABLED, &niente, sizeof(niente));
@@ -172,7 +171,7 @@ public:
         dpi = dpiMonitor(mon);
         if (w != W || h != H || !rt) {
             W = w; H = h;
-            if (senzaBackdropDwm() && acrilicoWin10) angoli10(fin, raggio());   // Windows 10: angoli con la regione (solo col vetro)
+            if (senzaBackdropDwm()) angoli10(fin, raggio());   // Windows 10: angoli con la regione (DWM non li fa)
             if (rt) static_cast<ID2D1HwndRenderTarget*>(rt)->Resize(D2D1::SizeU(W, H));
             else creaRt();
         }
