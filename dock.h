@@ -1294,6 +1294,7 @@ private:
         MARGINS mg{-1, -1, -1, -1}; DwmExtendFrameIntoClientArea(v, &mg);
         BOOL scuro = temaScuro(); DwmSetWindowAttribute(v, DWMWA_USE_IMMERSIVE_DARK_MODE, &scuro, sizeof(scuro));
         int tipo = 3; DwmSetWindowAttribute(v, DWMWA_SYSTEMBACKDROP_TYPE, &tipo, sizeof(tipo));
+        if (vetro::senzaBackdropDwm()) vetro::acrilico10(v, temaScuro(), 0.78f);   // Windows 10
         raggio::registra(v);   // angoli: quelli dell'impostazione "Angoli" (anche cambiandola dopo)
         BOOL niente = TRUE; DwmSetWindowAttribute(v, DWMWA_TRANSITIONS_FORCEDISABLED, &niente, sizeof(niente));
         return v;
@@ -3910,6 +3911,8 @@ private:
             SetWindowPos(h, icone, nuovo.left, nuovo.top, nuovo.right - nuovo.left, nuovo.bottom - nuovo.top,
                          SWP_NOACTIVATE | SWP_NOREDRAW | (rimetti ? SWP_SHOWWINDOW : 0));
             if (rimetti) RemovePropW(h, VETRO_FUORI);
+            // Windows 10: angoli con una regione, rifatta a ogni misura (il dock cambia larghezza con le icone)
+            if (vetro::senzaBackdropDwm()) vetro::angoli10(h, h == vetro ? RAGGIO : (nuovo.bottom - nuovo.top) / 2.0f);
             vetroDaRiposizionare = true;   // al prossimo timer si rimette in ordine anche la finestra delle icone
         }
     }
