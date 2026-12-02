@@ -49,7 +49,9 @@ enum Modo { NORMALE = 0, NASCOSTO = 2 };
 class Notch {
 public:
     inline static void (*registroScaffale)(const char*, unsigned long) = nullptr;
-    std::function<void()> clic;             // clic sull'ora: le notifiche
+    std::function<void()> clic;             // clic sull'ora (non piu' usato: l'isola ha i suoi tasti)
+    // isola aperta (mouse sopra): campanella, cursori, timer (gestito qui), Download, ingranaggio
+    std::function<void()> clicNotifiche, clicControllo, clicImpostazioni, clicDownload;
     std::function<void(const std::wstring&)> apriMusica;   // clic sulla musica: l'app che suona (AUMID dato da Windows)
     std::function<void()> clicNotifica;     // clic sulla notifica mostrata: apre l'app
     std::function<void()> chiudiNotifica;   // la x sulla notifica: la toglie
@@ -264,7 +266,7 @@ private:
 
     // mouse
     bool sopra = false, cliccabileOra = false;
-    int attesa = 0, fuori = 0, pulsanteSopra = -1;
+    int attesa = 0, fuori = 0, pulsanteSopra = -1, iconaSopra = -1;
     bool sopraX = false, mouseDentro = false;
     ULONGLONG tCima = 0;
     // il mouse sopra conta solo col notch fisso: a scomparsa musica e timer li controlla il dock, e passare sopra una
@@ -320,7 +322,7 @@ private:
         const bool sv = sopraVale();
         if (sv && comodita::timerAttivo()) return TIMER_APERTO;
         if (sv && !scaffale.empty()) return SCAFFALE;
-        if (sv && brano.c) return APERTO;
+        if (sv) return APERTO;   // isola aperta: la musica se c'e', altrimenti "nessuna riproduzione"
         if (comodita::timerAttivo()) return TIMER;
         if (brano.c && brano.suona) return MUSICA;
         return ORA;
@@ -355,7 +357,7 @@ private:
         const float d = dpi;
         switch (s) {
             case MUSICA:   w = largoOra + 62 * d + 2 * puntiW() + 2 * segniW(); h = 22 * d; R = 9 * d; break;   // (puntiW: microfono e webcam)
-            case APERTO:   w = 372 * d; h = 96 * d; R = 26 * d; break;
+            case APERTO:   w = 460 * d; h = 172 * d; R = 28 * d; break;   // isola (stile Dynamic Island di WacOS)
             case VOLUME:   w = 292 * d; h = 32 * d; R = 14 * d; break;
             case NOTIFICA: w = 372 * d; h = 78 * d; R = 26 * d; break;
             case SCAFFALE: w = 372 * d; h = 96 * d; R = 26 * d; break;
@@ -502,8 +504,11 @@ private:
         // tasto sotto il mouse (aperto) e x della notifica
         const POINT pc = {p.x - posX(), p.y - yFin() - (int)scesa(scena)};   // (coordinate dei contenuti)
         const int ps = scena == APERTO ? pulsante(pc.x, pc.y) : scena == TIMER_APERTO ? tastoTimerIn(pc.x, pc.y) : -1;
+        const int ic = scena == APERTO ? iconaIn(pc.x, pc.y) : -1;
         const bool sx = scena == NOTIFICA && dentro && sullaX(pc.x, pc.y);
-        if (ps != pulsanteSopra || sx != sopraX || dentro != mouseDentro) { pulsanteSopra = ps; sopraX = sx; mouseDentro = dentro; ridisegnare = true; }
+        if (ps != pulsanteSopra || ic != iconaSopra || sx != sopraX || dentro != mouseDentro) {
+            pulsanteSopra = ps; iconaSopra = ic; sopraX = sx; mouseDentro = dentro; ridisegnare = true;
+        }
         // scadenze: volume e notifica (ferma finche' c'e' sopra il mouse)
         // (i 5,5 s contano solo mentre la notifica si vede: coperta da una scena piu' importante, per esempio la sveglia
         // del timer, il tempo si ferma. Prima poteva scadere senza essere mai comparsa, R20261121-002056-S5)
@@ -536,8 +541,21 @@ private:
     D2D1_POINT_2F centroTasto(int i) const {
         float w, h, R; misura(APERTO, w, h, R);
         const float L = sinistra(APERTO), d = dpi;
-        const float a = L + 100 * d, b = L + w - 22 * d, cx = (a + b) / 2;
-        return {cx + (i - 1) * 46 * d, 72 * d};
+        return {L + w / 2 + (i - 1) * 64 * d, 140 * d};
+    }
+    // tasti in cima all'isola: 0 campanella, 1 cursori, 2 orologio, 3 cartella, 4 ingranaggio (in alto a destra)
+    D2D1_POINT_2F centroIcona(int i) const {
+        float w, h, R; misura(APERTO, w, h, R);
+        const float L = sinistra(APERTO), d = dpi;
+        if (i == 4) return {L + w - 28 * d, 26 * d};
+        return {L + 24 * d + i * 44 * d, 26 * d};
+    }
+    int iconaIn(int x, int y) const {
+        for (int i = 0; i < 5; i++) {
+            const D2D1_POINT_2F c = centroIcona(i);
+            if (std::hypot(x - c.x, y - c.y) <= 17 * dpi) return i;
+        }
+        return -1;
     }
     // timer aperto: 0 +1 min, 1 stop
     D2D1_RECT_F tastoTimer(int i) const {
@@ -587,8 +605,20 @@ private:
             return;
         }
         if (scena == APERTO) {
+            // tasti in cima: agiscono e chiudono l'isola (timer: 5 minuti, o stop se ce n'e' uno)
+            const int ic = iconaIn(x, y);
+            if (ic >= 0) {
+                if (ic == 2) { if (comodita::timerAttivo()) comodita::fermaTimer(); else comodita::aggiungiTimer(300000); }
+                sopra = false; attesa = 0; bersagli();
+                if (ic == 0 && clicNotifiche) clicNotifiche();
+                else if (ic == 1 && clicControllo) clicControllo();
+                else if (ic == 3 && clicDownload) clicDownload();
+                else if (ic == 4 && clicImpostazioni) clicImpostazioni();
+                ridisegna();
+                return;
+            }
             const int b = pulsante(x, y);
-            if (b >= 0) {
+            if (b >= 0 && brano.c) {
                 lettore.comando(b == 0 ? musica::Lettore::INDIETRO : b == 1 ? musica::Lettore::PLAY_PAUSA : musica::Lettore::AVANTI);
                 // subito, senza aspettare la prossima lettura; poi si rilegge lo stato vero, se l'app rifiuta la pausa
                 // (come dalla capsula: R20261121-120306 su S11)
@@ -596,9 +626,12 @@ private:
                 ridisegna();
                 return;
             }
+            // copertina, titolo e il resto dell'isola: l'app della musica (non piu' notifiche e calendario)
+            if (brano.c && !brano.aumid.empty() && apriMusica) { apriMusica(brano.aumid); return; }
+            return;
         }
-        // musica (piccola o aperta, fuori dai tasti): l'app che sta riproducendo in primo piano
-        if ((scena == MUSICA || scena == APERTO) && !brano.aumid.empty() && apriMusica) { apriMusica(brano.aumid); return; }
+        // musica (piccola, fuori dai tasti): l'app che sta riproducendo in primo piano
+        if (scena == MUSICA && !brano.aumid.empty() && apriMusica) { apriMusica(brano.aumid); return; }
         if (clic) clic();
     }
 
@@ -614,7 +647,7 @@ private:
     }
 
     void superficie() {
-        const int w = (int)std::round((abilitato ? 392 : 560) * dpi), h = (int)std::round(100 * dpi);
+        const int w = (int)std::round((abilitato ? 480 : 560) * dpi), h = (int)std::round((abilitato ? 184 : 100) * dpi);
         if (rt && w == W2 && h == H2) return;
         libera();
         W2 = w; H2 = h;
@@ -1343,31 +1376,98 @@ private:
     }
 
     void aperto(float L, float w, float h, float a) {
-        const float d = dpi, q = 62 * d, y = 17 * d;
-        const D2D1_RECT_F rc = {L + 20 * d, y, L + 20 * d + q, y + q};
-        if (bCopertina) immagine(bCopertina, rc, 12 * d, a);
-        else {
-            colore(1, 1, 1, 0.12f * a); rt->FillRoundedRectangle({rc, 12 * d, 12 * d}, pen);
-            nota((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2, a);
+        const float d = dpi;
+        // riga in cima: campanella (notifiche), cursori (centro di controllo), orologio (timer), cartella (Download),
+        // ingranaggio (impostazioni di FluidWin) in alto a destra
+        for (int i = 0; i < 5; i++) {
+            const D2D1_POINT_2F c = centroIcona(i);
+            const float s = 1.15f * d;
+            if (iconaSopra == i) { colore(1, 1, 1, 0.10f * a); rt->FillEllipse({c, 17 * d, 17 * d}, pen); }
+            colore(1, 1, 1, 0.92f * a);
+            if (i == 0) campana(c.x, c.y, s);
+            else if (i == 1) cursori(c.x, c.y, s);
+            else if (i == 2) orologio(c.x, c.y, s);
+            else if (i == 3) cartella(c.x, c.y, s);
+            else ingranaggio(c.x, c.y, s);
         }
-        const float tx = L + 100 * d, tr = L + w - 22 * d;
-        scrivi(brano.titolo.empty() ? std::wstring(testi::t(L"In riproduzione", L"Now playing")) : brano.titolo, fTitolo, {tx, 14 * d, tr - 22 * d, 34 * d}, a);
-        scrivi(brano.artista, fPiccolo, {tx, 34 * d, tr, 50 * d}, 0.62f * a);
-        barrette(tr - 13 * d, 24 * d, 13 * d, a);   // (stessa posizione di zonaBarrette)
+        // brano: copertina, titolo, artista, barra (vuota: la posizione della traccia Windows non la da' qui)
+        const float q = 62 * d, y = 52 * d;
+        const D2D1_RECT_F rc = {L + 20 * d, y, L + 20 * d + q, y + q};
+        if (bCopertina) immagine(bCopertina, rc, 14 * d, a);
+        else {
+            colore(1, 1, 1, 0.10f * a); rt->FillRoundedRectangle({rc, 14 * d, 14 * d}, pen);
+            nota((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2, 0.5f * a);
+        }
+        const float tx = L + 98 * d, tr = L + w - 22 * d;
+        scrivi(brano.titolo.empty() ? std::wstring(testi::t(L"Nessuna riproduzione", L"Not playing")) : brano.titolo,
+               fTitolo, {tx, y - 1 * d, tr, y + 21 * d}, a);
+        scrivi(brano.artista, fPiccolo, {tx, y + 21 * d, tr, y + 37 * d}, 0.62f * a);
+        colore(1, 1, 1, (brano.c ? 0.18f : 0.09f) * a);
+        rt->FillRoundedRectangle({{tx, y + 46 * d, tr, y + 48 * d}, d, d}, pen);
+        // controlli: indietro, play/pausa, avanti (senza brano restano spenti)
+        const float alfaTasti = brano.c ? a : 0.30f * a;
         for (int i = 0; i < 3; i++) {
             const D2D1_POINT_2F c = centroTasto(i);
-            if (i == pulsanteSopra) { colore(1, 1, 1, 0.16f * a); rt->FillEllipse({c, 17 * d, 17 * d}, pen); }
-            colore(1, 1, 1, a);
+            if (i == pulsanteSopra && brano.c) { colore(1, 1, 1, 0.14f * a); rt->FillEllipse({c, 19 * d, 19 * d}, pen); }
+            colore(1, 1, 1, alfaTasti);
             if (i == 1) {
                 if (brano.suona) {   // pausa
-                    rt->FillRoundedRectangle({{c.x - 6 * d, c.y - 8 * d, c.x - 2 * d, c.y + 8 * d}, 1.2f * d, 1.2f * d}, pen);
-                    rt->FillRoundedRectangle({{c.x + 2 * d, c.y - 8 * d, c.x + 6 * d, c.y + 8 * d}, 1.2f * d, 1.2f * d}, pen);
-                } else triangolo(c.x - 5 * d, c.y, 14 * d, 16 * d);
+                    rt->FillRoundedRectangle({{c.x - 6 * d, c.y - 9 * d, c.x - 2 * d, c.y + 9 * d}, 1.2f * d, 1.2f * d}, pen);
+                    rt->FillRoundedRectangle({{c.x + 2 * d, c.y - 9 * d, c.x + 6 * d, c.y + 9 * d}, 1.2f * d, 1.2f * d}, pen);
+                } else triangolo(c.x - 5 * d, c.y, 15 * d, 18 * d);
             } else {
                 const float dx = i == 2 ? 1.0f : -1.0f;   // avanti: verso destra
-                triangolo(c.x - dx * 8 * d, c.y, 9 * d * dx, 11 * d);   // due triangoli verso la direzione
-                triangolo(c.x + dx * 0.5f * d, c.y, 9 * d * dx, 11 * d);
+                triangolo(c.x - dx * 9 * d, c.y, 10 * d * dx, 12 * d);   // due triangoli verso la direzione
+                triangolo(c.x + dx * 0.5f * d, c.y, 10 * d * dx, 12 * d);
             }
+        }
+    }
+
+    // ---- simboli dell'isola (colore gia' impostato dal chiamante) ----
+    void campana(float cx, float cy, float s) {
+        ID2D1PathGeometry* g = nullptr; ID2D1GeometrySink* gs = nullptr;
+        if (SUCCEEDED(fabbriche::d2d()->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&gs))) {
+            gs->BeginFigure({cx - 6.5f * s, cy + 4.5f * s}, D2D1_FIGURE_BEGIN_FILLED);
+            gs->AddLine({cx - 6.5f * s, cy - 1.0f * s});
+            gs->AddArc(D2D1::ArcSegment({cx + 6.5f * s, cy - 1.0f * s}, {6.5f * s, 6.5f * s}, 0,
+                                        D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+            gs->AddLine({cx + 6.5f * s, cy + 4.5f * s});
+            gs->EndFigure(D2D1_FIGURE_END_CLOSED); gs->Close(); gs->Release();
+            rt->FillGeometry(g, pen); g->Release();
+        }
+        rt->FillEllipse({{cx, cy + 6.6f * s}, 1.9f * s, 1.2f * s}, pen);   // batacchio
+    }
+    void cursori(float cx, float cy, float s) {
+        for (int i = 0; i < 3; i++) {
+            const float y = cy + (i - 1) * 5.2f * s;
+            rt->DrawLine({cx - 7 * s, y}, {cx + 7 * s, y}, pen, 1.4f * s);
+            const float k = i == 0 ? cx + 2.5f * s : i == 1 ? cx - 2.5f * s : cx + 1.0f * s;
+            rt->FillEllipse({{k, y}, 2.3f * s, 2.3f * s}, pen);
+        }
+    }
+    void orologio(float cx, float cy, float s) {
+        rt->DrawEllipse({{cx, cy}, 7 * s, 7 * s}, pen, 1.5f * s);
+        rt->DrawLine({cx, cy}, {cx, cy - 4.2f * s}, pen, 1.5f * s);
+        rt->DrawLine({cx, cy}, {cx + 3.2f * s, cy + 1.6f * s}, pen, 1.5f * s);
+    }
+    void cartella(float cx, float cy, float s) {
+        ID2D1PathGeometry* g = nullptr; ID2D1GeometrySink* gs = nullptr;
+        if (SUCCEEDED(fabbriche::d2d()->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&gs))) {
+            gs->BeginFigure({cx - 7.5f * s, cy - 5.5f * s}, D2D1_FIGURE_BEGIN_FILLED);
+            gs->AddLine({cx - 2.5f * s, cy - 5.5f * s});
+            gs->AddLine({cx - 1.0f * s, cy - 3.5f * s});
+            gs->AddLine({cx + 7.5f * s, cy - 3.5f * s});
+            gs->AddLine({cx + 7.5f * s, cy + 5.5f * s});
+            gs->AddLine({cx - 7.5f * s, cy + 5.5f * s});
+            gs->EndFigure(D2D1_FIGURE_END_CLOSED); gs->Close(); gs->Release();
+            rt->FillGeometry(g, pen); g->Release();
+        }
+    }
+    void ingranaggio(float cx, float cy, float s) {
+        rt->DrawEllipse({{cx, cy}, 3.6f * s, 3.6f * s}, pen, 1.5f * s);
+        for (int i = 0; i < 8; i++) {
+            const float a = (float)(i * 3.14159265358979 / 4), ca = std::cos(a), sa = std::sin(a);
+            rt->DrawLine({cx + ca * 5.6f * s, cy + sa * 5.6f * s}, {cx + ca * 7.8f * s, cy + sa * 7.8f * s}, pen, 1.7f * s);
         }
     }
 
