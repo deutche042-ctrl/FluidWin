@@ -26,6 +26,47 @@ inline bool temaScuro() {
     return v == 0;
 }
 
+// Build di Windows (RtlGetVersion: GetVersionEx mentirebbe senza un manifest nel processo)
+inline unsigned buildWindows() {
+    static const unsigned v = [] {
+        auto rtl = (LONG (WINAPI*)(OSVERSIONINFOW*))GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+        OSVERSIONINFOW o{}; o.dwOSVersionInfoSize = sizeof(o);
+        return (unsigned)(rtl && rtl(&o) == 0 ? o.dwBuildNumber : 0);
+    }();
+    return v;
+}
+
+// Windows 10: DWMWA_SYSTEMBACKDROP_TYPE (38) e DWMWA_WINDOW_CORNER_PREFERENCE non esistono. L'acrilico si mette con
+// SetWindowCompositionAttribute (API non documentata, la stessa che usano le altre app su Windows 10) e gli angoli con
+// una regione della finestra. Da Windows 11 (20348) resta il backdrop di DWM.
+inline bool senzaBackdropDwm() { return buildWindows() < 20348; }
+
+inline void acrilico10(HWND h, bool scuro, float opacita) {
+    if (!h || !senzaBackdropDwm()) return;
+    struct AccentPolicy { int state; int flags; int gradientColor; int animationId; };
+    struct Dati { int attribute; void* data; size_t size; };
+    enum { WCA_ACCENT_POLICY = 19, ACCENT_ENABLE_ACRYLICBLURBEHIND = 4 };
+    auto set = (BOOL (WINAPI*)(HWND, Dati*))GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute");
+    if (!set) return;
+    const BYTE a = (BYTE)std::lround(std::clamp(opacita, 0.0f, 1.0f) * 255);
+    const BYTE c = scuro ? 24 : 243;
+    AccentPolicy p{ACCENT_ENABLE_ACRYLICBLURBEHIND, 0, (int)(((DWORD)a << 24) | ((DWORD)c << 16) | ((DWORD)c << 8) | c), 0};
+    Dati d{WCA_ACCENT_POLICY, &p, sizeof(p)};
+    set(h, &d);
+}
+
+// Angoli tondi su Windows 10 (va rifatta dopo ogni cambio di misura: la regione non segue la finestra)
+inline void angoli10(HWND h, float raggioPx) {
+    if (!h || !senzaBackdropDwm()) return;
+    RECT rc;
+    if (!GetWindowRect(h, &rc)) return;
+    const int w = rc.right - rc.left, hh = rc.bottom - rc.top;
+    if (w < 2 || hh < 2) return;
+    const int r = (int)std::lround(std::clamp(raggioPx, 0.0f, std::min(w, hh) / 2.0f));
+    HRGN reg = CreateRoundRectRgn(0, 0, w + 1, hh + 1, r * 2, r * 2);
+    if (reg) SetWindowRgn(h, reg, TRUE);   // la regione passa al sistema
+}
+
 // Inter se c'e' (il font di sistema scelto per FluidWin), altrimenti quello di Windows 11
 inline const wchar_t* famiglia(IDWriteFactory* f) {
     IDWriteFontCollection* c = nullptr; f->GetSystemFontCollection(&c, FALSE);
@@ -98,6 +139,7 @@ public:
         MARGINS mg{-1, -1, -1, -1}; DwmExtendFrameIntoClientArea(fin, &mg);
         BOOL sc = scuro; DwmSetWindowAttribute(fin, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &sc, sizeof(sc));
         int tipo = acrilico ? 3 : 1; DwmSetWindowAttribute(fin, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &tipo, sizeof(tipo));
+        if (senzaBackdropDwm()) acrilico10(fin, scuro, acrilico ? 0.78f : 0.55f);   // Windows 10: SetWindowCompositionAttribute
         if (angoli == 2) raggio::registra(fin);   // angoli normali: quelli dell'impostazione "Angoli" (anche cambiandola dopo)
         else DwmSetWindowAttribute(fin, DWMWA_WINDOW_CORNER_PREFERENCE, &angoli, sizeof(angoli));
         BOOL niente = TRUE; DwmSetWindowAttribute(fin, DWMWA_TRANSITIONS_FORCEDISABLED, &niente, sizeof(niente));
@@ -127,6 +169,7 @@ public:
         dpi = dpiMonitor(mon);
         if (w != W || h != H || !rt) {
             W = w; H = h;
+            if (senzaBackdropDwm()) angoli10(fin, raggio());   // Windows 10: angoli con la regione (DWM non li fa)
             if (rt) static_cast<ID2D1HwndRenderTarget*>(rt)->Resize(D2D1::SizeU(W, H));
             else creaRt();
         }
