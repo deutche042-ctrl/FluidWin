@@ -293,7 +293,6 @@ private:
     float dxTrascina = 0;
     bool trascinando = false;
     UINT32 idTrascinata = 0;              // la voce trascinata (l'indice cambia se l'elenco si rilegge)
-    bool clickConsumato = false;          // x o trascinamento: il clic che segue non deve aprire nulla
     double tUltimoMuovi = 0;              // ultimo ridisegno durante il trascinamento
     bool sopraX = false, mouseDentro = false;
     ULONGLONG tCima = 0;
@@ -677,7 +676,6 @@ private:
     }
     // trascinamento di una riga: oltre la soglia, a sinistra o a destra, la toglie
     void premiRiga(int x, int y) {
-        clickConsumato = false;   // ogni gesto nuovo riparte da zero
         if (scena != ELENCO) return;
         rigaSopra = rigaIn(x, y);
         if (rigaSopra < 0) return;
@@ -702,7 +700,6 @@ private:
         const bool xSu = i >= 0 && sullaXAvviso(i, x, y);
         rigaTrascinata = -1;
         idTrascinata = 0;
-        clickConsumato = true;   // il clic che segue non deve fare altro: decide questa funzione
         if (i < 0) { dxTrascina = 0; ridisegna(); return; }   // sparita mentre la si trascinava
         if (xSu || std::fabs(dx) > 70 * dpi) { dxTrascina = 0; togliAvviso(i); return; }   // x o trascinamento: via
         if (std::fabs(dx) <= 4 * dpi) {   // tocco: apre l'app (apriNotifica la toglie gia' lei)
@@ -722,10 +719,7 @@ private:
     }
 
     void clicca(int x, int y) {
-        if (scena == ELENCO) {
-            clickConsumato = false;   // le schede le gestisce lasciaRiga (tocco, x, trascinamento)
-            return;
-        }
+        if (scena == ELENCO) return;   // le schede le gestisce lasciaRiga (tocco, x, trascinamento)
         if (scena == SCAFFALE) {
             const int o = oggettoIn(x, y);
             if (o == SVUOTA) { svuotaScaffale(); bersagli(); }
