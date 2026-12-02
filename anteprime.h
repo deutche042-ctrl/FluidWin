@@ -52,8 +52,8 @@ public:
             if (!IsWindow(h)) continue;
             if (n >= (int)schede.size()) schede.push_back(std::make_unique<Scheda>());
             Scheda& s = *schede[n];
-            // Su Windows 10 niente acrilico qui: queste schede si animano a ogni fotogramma, e regione degli angoli
-            // piu' blur dietro a ogni misura facevano scattare l'anteprima. Il disegno ha gia' il suo fondo tondo.
+            // Su Windows 10 niente acrilico qui: queste schede si animano a ogni fotogramma e il blur dietro,
+            // ricalcolato a ogni misura, faceva scattare l'anteprima. Gli angoli tondi restano (regione, senza ridisegno).
             if (!s.v.fin && !s.v.crea(L"FluidWin.Anteprima", vetro::procedura<Anteprime>, this, false, 2, !vetro::senzaBackdropDwm())) { schede.pop_back(); break; }
             s.v.aggiornaTema();
             s.h = h;
