@@ -11,6 +11,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <mmdeviceapi.h>
+#include <audiopolicy.h>
 #include <roapi.h>
 #include <winstring.h>
 #include <inspectable.h>
@@ -82,6 +84,100 @@ inline void* risultato(void* op, int ms = 1500) {
 }
 }  // namespace abi
 
+// ---- riserva per chi non parla con GSMTC (MPC-HC, VLC, foobar2000, ...) ----
+// L'app che suona si trova dall'audio di Windows (WASAPI): la sessione attiva il cui processo ha una finestra con un
+// titolo. Il titolo della finestra fa da titolo del brano (MPC-HC ci mette il nome del file), la descrizione
+// dell'eseguibile da artista.
+inline std::wstring titoloFinestra(DWORD pid) {
+    struct Cerca { DWORD pid; std::wstring titolo; } c{pid, L""};
+    EnumWindows([](HWND h, LPARAM l) -> BOOL {
+        Cerca* c = reinterpret_cast<Cerca*>(l);
+        DWORD p = 0; GetWindowThreadProcessId(h, &p);
+        if (p != c->pid || !IsWindowVisible(h) || GetWindow(h, GW_OWNER) != nullptr) return TRUE;
+        const int n = GetWindowTextLengthW(h);
+        if (n <= 0) return TRUE;
+        std::wstring t((size_t)n + 1, L'\0');
+        const int m = GetWindowTextW(h, &t[0], n + 1);
+        if (m <= 0) return TRUE;
+        t.resize((size_t)m);
+        if (t == L"Default IME" || t == L"MSCTFIME UI" || t == L"Program Manager") return TRUE;
+        c->titolo = std::move(t);
+        return FALSE;   // la prima finestra vera con un titolo
+    }, reinterpret_cast<LPARAM>(&c));
+    return c.titolo;
+}
+
+inline std::wstring descrizioneExe(const std::wstring& exe) {
+    DWORD z = 0, n = GetFileVersionInfoSizeW(exe.c_str(), &z);
+    if (!n || n > 4u * 1024 * 1024) return L"";
+    std::vector<BYTE> buf(n);
+    if (!GetFileVersionInfoW(exe.c_str(), 0, n, buf.data())) return L"";
+    struct Lingua { WORD l, c; }* lg = nullptr; UINT ln = 0;
+    if (!VerQueryValueW(buf.data(), L"\\VarFileInfo\\Translation", (void**)&lg, &ln) || ln < sizeof(Lingua)) return L"";
+    wchar_t q[64]; swprintf(q, 64, L"\\StringFileInfo\\%04x%04x\\FileDescription", lg[0].l, lg[0].c);
+    wchar_t* d = nullptr; UINT dl = 0;
+    if (VerQueryValueW(buf.data(), q, (void**)&d, &dl) && dl > 1 && d[0]) return d;
+    return L"";
+}
+
+inline std::wstring nomeFileExe(const std::wstring& exe) {
+    std::wstring f = exe.substr(exe.find_last_of(L"\\/") + 1);
+    const size_t p = f.rfind(L'.');
+    if (p != std::wstring::npos) f = f.substr(0, p);
+    if (!f.empty() && f[0] >= L'a' && f[0] <= L'z') f[0] = (wchar_t)(f[0] - L'a' + L'A');
+    return f;
+}
+
+// true se un'app sta suonando fuori da GSMTC; b compilato (senza copertina)
+inline bool branoDaAudio(Brano& b) {
+    IMMDeviceEnumerator* en = nullptr;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))) || !en) return false;
+    IMMDevice* d = nullptr;
+    bool trovato = false;
+    if (SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eConsole, &d)) && d) {
+        IAudioSessionManager2* m = nullptr;
+        if (SUCCEEDED(d->Activate(__uuidof(IAudioSessionManager2), CLSCTX_INPROC_SERVER, nullptr, reinterpret_cast<void**>(&m))) && m) {
+            IAudioSessionEnumerator* se = nullptr;
+            if (SUCCEEDED(m->GetSessionEnumerator(&se)) && se) {
+                int k = 0; se->GetCount(&k);
+                for (int j = 0; j < k && !trovato; j++) {
+                    IAudioSessionControl* sc = nullptr;
+                    if (FAILED(se->GetSession(j, &sc)) || !sc) continue;
+                    AudioSessionState st = AudioSessionStateExpired; sc->GetState(&st);
+                    IAudioSessionControl2* s2 = nullptr;
+                    if (st == AudioSessionStateActive && SUCCEEDED(sc->QueryInterface(IID_PPV_ARGS(&s2))) && s2 &&
+                        s2->IsSystemSoundsSession() != S_OK) {
+                        DWORD pid = 0; s2->GetProcessId(&pid);
+                        if (pid && pid != GetCurrentProcessId()) {
+                            const std::wstring t = titoloFinestra(pid);
+                            if (!t.empty()) {
+                                b.c = true; b.suona = true; b.titolo = t; b.aumid.clear();
+                                std::wstring exe;
+                                HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+                                if (p) {
+                                    wchar_t percorso[MAX_PATH]; DWORD n = MAX_PATH;
+                                    if (QueryFullProcessImageNameW(p, 0, percorso, &n)) exe = percorso;
+                                    CloseHandle(p);
+                                }
+                                if (!exe.empty()) b.artista = descrizioneExe(exe);
+                                if (b.artista.empty() && !exe.empty()) b.artista = nomeFileExe(exe);
+                                trovato = true;
+                            }
+                        }
+                    }
+                    if (s2) s2->Release();
+                    sc->Release();
+                }
+                se->Release();
+            }
+            m->Release();
+        }
+        d->Release();
+    }
+    en->Release();
+    return trovato;
+}
+
 class Lettore {
 public:
     ~Lettore() { ferma(); }
@@ -115,6 +211,7 @@ private:
     void* gestore = nullptr;   // IGlobalSystemMediaTransportControlsSessionManager
     std::wstring chiaveCopertina;
     int tentativi = 0;
+    bool daAudio = false;   // il brano viene dalla riserva audio (nessuna sessione GSMTC)
 
     static constexpr const wchar_t* NS = L"Windows.Media.Control.GlobalSystemMediaTransportControlsSession";
 
@@ -214,6 +311,12 @@ private:
             abi::rilascia(p);
             abi::rilascia(s);
         }
+        // sessione GSMTC assente (o in pausa): si guarda chi suona davvero, con l'audio di Windows
+        if (!b.c || !b.suona) {
+            Brano f;
+            if (branoDaAudio(f)) { b = std::move(f); proprieta = true; daAudio = true; }
+            else daAudio = false;
+        } else daAudio = false;
         std::lock_guard<std::mutex> g(mx);
         if (b.c && brano.c && b.aumid == brano.aumid) {
             if (st == 1 || st == 2) b.suona = brano.suona;   // stato di passaggio: resta quello di prima
@@ -222,13 +325,22 @@ private:
         if (!conferma && ((brano.suona && !b.suona) || (brano.c && !b.c))) return false;
         if (!b.c) { if (brano.c || !brano.copertina.empty()) brano.versione++; brano.copertina.clear(); chiaveCopertina.clear(); }
         if (b.titolo != brano.titolo || b.artista != brano.artista) brano.versione++;
-        b.copertina = std::move(brano.copertina);
+        if (daAudio) {   // app senza GSMTC: niente copertina (quella del brano di prima non c'entra)
+            if (!brano.copertina.empty()) brano.versione++;
+            brano.copertina.clear(); chiaveCopertina.clear(); b.copertina.clear();
+        } else b.copertina = std::move(brano.copertina);
         b.versione = brano.versione;
         brano = std::move(b);
         return true;
     }
 
     void esegui(int c) {
+        if (daAudio) {   // nessuna sessione GSMTC: i tasti multimediali (li ascoltano MPC-HC, VLC, foobar2000...)
+            const WORD vk = c == AVANTI ? VK_MEDIA_NEXT_TRACK : c == INDIETRO ? VK_MEDIA_PREV_TRACK : VK_MEDIA_PLAY_PAUSE;
+            keybd_event((BYTE)vk, 0, 0, 0);
+            keybd_event((BYTE)vk, 0, KEYEVENTF_KEYUP, 0);
+            return;
+        }
         void* s = sessione();
         if (!s) return;
         const int i = c == PLAY_PAUSA ? 20 : c == AVANTI ? 16 : 17;   // TryTogglePlayPause / TrySkipNext / TrySkipPrevious
