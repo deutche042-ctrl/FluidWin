@@ -158,7 +158,7 @@ private:
     HWND sottoDi = nullptr;
 
     bool crea() {
-        // Su Windows 10 niente acrilico: l'anteprima di ancoraggio si anima a ogni fotogramma (vedi anteprime.h)
+        // Su Windows 10 niente acrilico: si anima a ogni fotogramma e il blur dietro faceva scattare l'anteprima
         if (!fin.crea(L"FluidWin.Affianca", vetro::procedura<Anteprima>, this, false, 2, !vetro::senzaBackdropDwm())) return false;
         // trasparente al mouse: il trascinamento continua sotto
         SetWindowLongPtrW(fin.fin, GWL_EXSTYLE, GetWindowLongPtrW(fin.fin, GWL_EXSTYLE) | WS_EX_TRANSPARENT);
