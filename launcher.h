@@ -2241,7 +2241,7 @@ inline auto Motore::apriLauncher(bool giochi) -> void {
                 if (adesso() - gLetto > 600) leggiTuttiGiochi();
             }
         } else {
-            if (mostraGiochi && tuttiGiochi.empty()) leggiTuttiGiochi(true);
+            if (mostraGiochi && tuttiGiochi.empty() && adesso() - gLetto > 600) leggiTuttiGiochi(true);
             if (tutteApp.empty()) leggiTutteApp(true);
             else if (adesso() - lLetto > 600) leggiTutteApp();
         }
