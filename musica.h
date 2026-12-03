@@ -368,7 +368,7 @@ private:
         // Niente sessione e niente audio: il brano resta finche' la sorgente e' aperta, cosi' in pausa
         // si riprende dal dock. Sparisce quando il processo si chiude; per i browser, che restano aperti
         // anche dopo la pagina, dopo 10 minuti senza piu' vedere la sorgente.
-        if (!b.c && brano.c && !brano.titollo.empty()) {
+        if (!b.c && brano.c && !brano.titolo.empty()) {
             const bool noto = brano.pid != 0;
             const bool vivo = noto ? processoVivo(brano.pid) : true;
             const bool browser = noto ? eBrowser(exeDiProcesso(brano.pid)) : eBrowser(brano.aumid);
