@@ -4344,7 +4344,7 @@ static void applicaImpostazioni() {
     gTastoWin = v.tastoWin;
     gBanner.accendi(v.banner);
     gMenuDestro = v.menuDestro;
-    if (gDockOk) { gDock.impostaNotch(v.notch); gDock.impostaOraNelDock(v.oraDock); gDock.impostaLato(v.dockLato); }
+    if (gDockOk) { gDock.impostaNotch(v.notch); gDock.impostaOraNelDock(v.oraDock); gDock.impostaLato(v.dockLato); gDock.impostaGiochi(v.dockGiochi); }
     // angoli di FluidWin (raggio.h): le finestre di vetro aperte cambiano subito, le altre nascono gia' cosi'
     if (raggio::stile() != v.angoli) {
         raggio::stile() = v.angoli;
@@ -5024,6 +5024,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // testi senza traduzione nella lingua scelta: una riga per testo (solo con --log)
     if (gLog) testi::registro() = [](const wchar_t* en) { logf("testo senza traduzione: %ls", en); };
     gDock.altriSchermi = impostazioni::valori().dockSchermi;   // (spento: il dock nasce sul principale)
+    gDock.impostaGiochi(impostazioni::valori().dockGiochi);
     gDock.impostaLato(impostazioni::valori().dockLato);   // (prima di inizializza: il dock nasce gia' sul suo lato)
     gDockOk = gDock.inizializza(inst);
     if (!gDockOk) { gDock.chiudi(); ripristinaBarra(); }
