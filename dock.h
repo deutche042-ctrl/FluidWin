@@ -1131,7 +1131,6 @@ private:
     int tastoPremuto = -1;            // tasto premuto (-2: la testa fuori dai tasti, -1: niente)
     double evTesta = 0;
     ID2D1Bitmap* bTesta = nullptr; UINT versioneTesta = 0xFFFFFFFF;   // copertina del brano
-    double ultimaMusica = -100;       // quando suonava l'ultima volta (in pausa resta qualche secondo)
     int periodoTesta = 0;             // TIMER_TESTA (ms, 0 spento): 60 con le barrette che ballano, 250 per i secondi del timer
     bool autoNascondi = true;         // impostazione: il dock scende sotto le finestre ingrandite o che lo coprono
     int sfocatura = 22, opacita = 30, saturazione = 120, luceBordo = 60;
@@ -2734,11 +2733,10 @@ private:
     // di colpo all'accendersi di un segno e il dock scattava)
     bool statoTesta(double t) {
         const musica::Brano& br = notch.musicaOra();
-        if (br.c && br.suona) ultimaMusica = t;
         const bool fisso = notch.fisso();
-        // in pausa resta 8 s (e finche' ci sono sopra il mouse o un tasto premuto): pausa e ripresa non fanno ballare il dock
+        // resta finche' la sorgente e' aperta (o in pausa); quando sparisce il brano resta 8 s (lo gestisce musica.h)
         const bool sullaMusica = mouseDentro && testaMusica && dentro(rettMus, mouseX, mouseY);
-        testaMusica = !fisso && br.c && (br.suona || t - ultimaMusica < 8 || sullaMusica || (tastoPremuto >= 0 && tastoPremuto <= 2));
+        testaMusica = !fisso && (br.suona || br.presente || br.c || sullaMusica || (tastoPremuto >= 0 && tastoPremuto <= 2));
         testaTimer = !fisso && comodita::timerAttivo();
         const bool sv = !fisso && comodita::sveglio(), si = !fisso && comodita::silenzio();
         if (sv && !testaSveglio) tSveglio = t;      // (comparsa: rimbalzo e onda)
@@ -2808,16 +2806,13 @@ private:
 
     static bool dentro(const D2D1_RECT_F& r, float x, float y) { return r.right > r.left && x >= r.left && x < r.right && y >= r.top && y < r.bottom; }
 
-    // (ogni 500 ms da aggiornaStato) brano, pausa, timer, segni o notch fisso cambiati, o pausa da piu' di 8 s
+    // (ogni 500 ms da aggiornaStato) brano, pausa, timer, segni o notch fisso cambiati
     UINT firmaTesta = 0xFFFFFFFF;
     bool testaCambiata() {
         const musica::Brano& br = notch.musicaOra();
-        // anche col dock giu' (nessun disegno): gli 8 s della pausa contano da quando ha smesso davvero (R20261120-141156-S2)
-        if (br.c && br.suona) ultimaMusica = adesso();
         const UINT f = (notch.fisso() ? 1u : 0u) | (br.c ? 2u : 0u) | (br.suona ? 4u : 0u) | (comodita::timerAttivo() ? 8u : 0u) |
-                       (comodita::sveglio() ? 16u : 0u) | (comodita::silenzio() ? 32u : 0u) | (br.versione << 6);
-        const bool scaduta = testaMusica && !br.suona && adesso() - ultimaMusica >= 8;
-        if (f == firmaTesta && !scaduta) return false;
+                       (comodita::sveglio() ? 16u : 0u) | (comodita::silenzio() ? 32u : 0u) | (br.presente ? 64u : 0u) | (br.versione << 7);
+        if (f == firmaTesta) return false;
         firmaTesta = f;
         return true;
     }

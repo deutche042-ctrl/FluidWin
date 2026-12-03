@@ -31,6 +31,9 @@ namespace musica {
 struct Brano {
     bool c = false;          // c'e' una sessione multimediale
     bool suona = false;      // in riproduzione (non in pausa)
+    bool presente = false;   // la sorgente esiste ancora (sessione o processo vivo) anche in pausa
+    DWORD pid = 0;           // processo che suona (0 se sconosciuto)
+    std::wstring exe;        // eseguibile della sorgente (per non fidarsi di un pid riusato)
     std::wstring titolo, artista, aumid;
     std::vector<UINT> copertina;   // pixel BGRA premoltiplicati, LATO x LATO (vuoto se non c'e')
     UINT versione = 0;             // cambia quando cambiano titolo o copertina
@@ -128,11 +131,56 @@ inline std::wstring nomeFileExe(const std::wstring& exe) {
     return f;
 }
 
-// true se un'app sta suonando fuori da GSMTC; b compilato (senza copertina)
-inline bool branoDaAudio(Brano& b) {
+inline std::wstring minuscolo(std::wstring s) {
+    for (wchar_t& c : s) if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+    return s;
+}
+
+// il processo della sorgente e' ancora aperto? (e non e' un altro processo con lo stesso pid)
+inline bool processoVivo(DWORD pid, const std::wstring& exeAtteso = L"") {
+    if (!pid) return false;
+    // SYNCHRONIZE serve a WaitForSingleObject: senza, l'attesa fallisce e un processo vivo sembrerebbe chiuso
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+    // accesso negato: non possiamo provarlo morto, quindi lo teniamo vivo
+    if (!p) return GetLastError() == ERROR_ACCESS_DENIED;
+    const bool vivo = WaitForSingleObject(p, 0) == WAIT_TIMEOUT;
+    bool stesso = true;
+    if (vivo && !exeAtteso.empty()) {
+        wchar_t percorso[MAX_PATH]; DWORD n = MAX_PATH;
+        if (QueryFullProcessImageNameW(p, 0, percorso, &n)) stesso = minuscolo(std::wstring(percorso, n)) == exeAtteso;
+    }
+    CloseHandle(p);
+    return vivo && stesso;
+}
+
+inline std::wstring exeDiProcesso(DWORD pid) {
+    if (!pid) return L"";
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!p) return L"";
+    wchar_t percorso[MAX_PATH]; DWORD n = MAX_PATH;
+    std::wstring exe;
+    if (QueryFullProcessImageNameW(p, 0, percorso, &n)) exe.assign(percorso, n);
+    CloseHandle(p);
+    return minuscolo(exe);
+}
+
+// I browser tengono il processo (e spesso la sessione) aperto anche quando la pagina non suona piu'.
+// Per loro, e per le sorgenti senza processo noto, il brano resta finche' non passa un silenzio lungo.
+inline bool eBrowser(const std::wstring& exeOAumid) {
+    static const wchar_t* nomi[] = {L"chrome", L"msedge", L"firefox", L"brave", L"opera", L"vivaldi", L"thorium", L"librewolf"};
+    const std::wstring s = minuscolo(exeOAumid);
+    for (const wchar_t* n : nomi) if (s.find(n) != std::wstring::npos) return true;
+    return false;
+}
+
+// true se un'app ha una sessione audio aperta (anche in pausa); b compilato (senza copertina).
+// Una sessione in pausa conta solo per il processo preferito (l'ultima sorgente): altrimenti tutte
+// le app con l'audio aperto, anche ferme da ore, verrebbero prese per "brano in pausa".
+inline bool branoDaAudio(Brano& b, DWORD preferito = 0) {
     IMMDeviceEnumerator* en = nullptr;
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))) || !en) return false;
     IMMDevice* d = nullptr;
+    Brano migliore;
     bool trovato = false;
     if (SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eConsole, &d)) && d) {
         IAudioSessionManager2* m = nullptr;
@@ -140,28 +188,30 @@ inline bool branoDaAudio(Brano& b) {
             IAudioSessionEnumerator* se = nullptr;
             if (SUCCEEDED(m->GetSessionEnumerator(&se)) && se) {
                 int k = 0; se->GetCount(&k);
-                for (int j = 0; j < k && !trovato; j++) {
+                // prima una sessione che suona davvero; se non c'e', va bene quella in pausa della
+                // stessa app (la sessione resta finche' l'app e' aperta: e' cosi' che il brano non sparisce)
+                for (int j = 0; j < k && !(trovato && migliore.suona); j++) {
                     IAudioSessionControl* sc = nullptr;
                     if (FAILED(se->GetSession(j, &sc)) || !sc) continue;
                     AudioSessionState st = AudioSessionStateExpired; sc->GetState(&st);
                     IAudioSessionControl2* s2 = nullptr;
-                    if (st == AudioSessionStateActive && SUCCEEDED(sc->QueryInterface(IID_PPV_ARGS(&s2))) && s2 &&
+                    if ((st == AudioSessionStateActive || st == AudioSessionStateInactive) &&
+                        SUCCEEDED(sc->QueryInterface(IID_PPV_ARGS(&s2))) && s2 &&
                         s2->IsSystemSoundsSession() != S_OK) {
                         DWORD pid = 0; s2->GetProcessId(&pid);
-                        if (pid && pid != GetCurrentProcessId()) {
+                        const bool suona = st == AudioSessionStateActive;
+                        if (pid && pid != GetCurrentProcessId() && (suona || (preferito && pid == preferito))) {
                             const std::wstring t = titoloFinestra(pid);
                             if (!t.empty()) {
-                                b.c = true; b.suona = true; b.titolo = t; b.aumid.clear();
-                                std::wstring exe;
-                                HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-                                if (p) {
-                                    wchar_t percorso[MAX_PATH]; DWORD n = MAX_PATH;
-                                    if (QueryFullProcessImageNameW(p, 0, percorso, &n)) exe = percorso;
-                                    CloseHandle(p);
-                                }
-                                if (!exe.empty()) b.artista = descrizioneExe(exe);
-                                if (b.artista.empty() && !exe.empty()) b.artista = nomeFileExe(exe);
-                                trovato = true;
+                                Brano n;
+                                n.c = true; n.suona = suona; n.presente = true; n.pid = pid; n.titolo = t;
+                                const std::wstring exe = exeDiProcesso(pid);
+                                n.exe = exe;
+                                if (!exe.empty()) n.artista = descrizioneExe(exe);
+                                if (n.artista.empty() && !exe.empty()) n.artista = nomeFileExe(exe);
+                                const bool meglio = !trovato || (suona && !migliore.suona) ||
+                                                    (suona == migliore.suona && preferito && pid == preferito && migliore.pid != preferito);
+                                if (meglio) { migliore = std::move(n); trovato = true; }
                             }
                         }
                     }
@@ -175,6 +225,7 @@ inline bool branoDaAudio(Brano& b) {
         d->Release();
     }
     en->Release();
+    if (trovato) b = std::move(migliore);
     return trovato;
 }
 
@@ -195,7 +246,7 @@ public:
 
     // copia dello stato attuale (thread principale)
     Brano stato() { std::lock_guard<std::mutex> g(mx); return brano; }
-    UINT versione() { std::lock_guard<std::mutex> g(mx); return brano.versione ^ (brano.suona ? 0x80000000u : 0) ^ (brano.c ? 0x40000000u : 0); }
+    UINT versione() { std::lock_guard<std::mutex> g(mx); return brano.versione ^ (brano.suona ? 0x80000000u : 0) ^ (brano.c ? 0x40000000u : 0) ^ (brano.presente ? 0x20000000u : 0); }
 
     // comandi: li esegue il thread di lettura (che possiede la sessione)
     enum { NIENTE, PLAY_PAUSA, AVANTI, INDIETRO };
@@ -212,6 +263,9 @@ private:
     std::wstring chiaveCopertina;
     int tentativi = 0;
     bool daAudio = false;   // il brano viene dalla riserva audio (nessuna sessione GSMTC)
+    ULONGLONG ultimoVivo = 0;   // ultima volta che la sorgente e' stata vista viva (ms)
+    ULONGLONG ultimoSuono = 0;  // ultima volta che ha suonato davvero (ms)
+    ULONGLONG sparitoDa = 0;    // quando la sorgente e' sparita (coda di 8 s con l'ultimo brano)
 
     static constexpr const wchar_t* NS = L"Windows.Media.Control.GlobalSystemMediaTransportControlsSession";
 
@@ -277,6 +331,7 @@ private:
         void* s = sessione();
         if (s) {
             b.c = true;
+            b.presente = true;   // la sessione resta aperta anche in pausa
             HSTRING a = nullptr;
             if (SUCCEEDED(abi::metodo<abi::FnStr>(s, 6)(s, &a))) b.aumid = abi::testo(a);   // SourceAppUserModelId
             void* info = nullptr;
@@ -311,12 +366,50 @@ private:
             abi::rilascia(p);
             abi::rilascia(s);
         }
-        // sessione GSMTC assente (o in pausa): si guarda chi suona davvero, con l'audio di Windows
+        // sessione GSMTC assente (o in pausa): si guarda chi ha l'audio aperto, con l'audio di Windows.
+        // In pausa la sessione resta "inattiva", non sparisce: la sorgente e' ancora viva.
+        // Se c'e' una sessione GSMTC in pausa si tiene la sua (titolo e copertina veri), e si passa
+        // all'audio di Windows solo se un'altra app sta suonando davvero.
         if (!b.c || !b.suona) {
             Brano f;
-            if (branoDaAudio(f)) { b = std::move(f); proprieta = true; daAudio = true; }
-            else daAudio = false;
-        } else daAudio = false;
+            if (branoDaAudio(f, brano.pid) && (!b.c || f.suona)) { b = std::move(f); proprieta = true; }
+        }
+        const ULONGLONG ora = GetTickCount64();
+        if (b.c) ultimoVivo = ora;
+        // un brano nuovo (o un'altra app) riparte da adesso col silenzio: non eredita quello della sorgente di prima
+        if (b.c && (b.pid != brano.pid || b.aumid != brano.aumid || b.titolo != brano.titolo)) ultimoSuono = ora;
+        if (b.suona) ultimoSuono = ora;
+        // Niente sessione e niente audio: se il processo della sorgente e' ancora aperto il brano resta
+        // (in pausa si riprende dal dock). Sparisce quando il processo si chiude; i browser restano
+        // aperti anche dopo la pagina, quindi per loro valgono 10 minuti dall'ultima volta vista viva.
+        if (!b.c && brano.c && !brano.titolo.empty() && brano.pid) {
+            const bool vivo = processoVivo(brano.pid, brano.exe);
+            const bool scaduto = eBrowser(brano.exe) && ora - ultimoVivo > 600000;
+            if (vivo && !scaduto) {
+                b = brano;   // tiene titolo, artista e copertina
+                b.c = true; b.suona = false; b.presente = true;
+                b.versione = brano.versione;
+            }
+        }
+        // un browser puo' tenere la sessione "inattiva" anche dopo aver fermato la pagina: dopo
+        // 10 minuti di silenzio il brano sparisce lo stesso
+        if (b.c && !b.suona && ultimoSuono && ora - ultimoSuono > 600000 &&
+            (b.pid ? eBrowser(b.exe) : eBrowser(b.aumid))) {
+            b = Brano{};
+        }
+        // sorgente sparita: il brano resta ancora 8 s (la testa del dock lo mostra), poi si toglie.
+        // 1 = coda gia' finita: senza la sentinella la lettura di conferma la faceva ripartire da capo,
+        // e il brano non spariva mai.
+        if (!b.c) {
+            if (sparitoDa == 0 && brano.c) sparitoDa = ora;
+            if (sparitoDa > 1 && ora - sparitoDa < 8000) {
+                b = brano;
+                b.c = true; b.suona = false; b.presente = false;
+                b.versione = brano.versione;
+            } else if (sparitoDa > 1) sparitoDa = 1;
+        } else sparitoDa = 0;
+        // daAudio solo se il brano viene davvero dall'audio di Windows (quelli hanno il pid)
+        daAudio = b.pid != 0;
         std::lock_guard<std::mutex> g(mx);
         if (b.c && brano.c && b.aumid == brano.aumid) {
             if (st == 1 || st == 2) b.suona = brano.suona;   // stato di passaggio: resta quello di prima
@@ -335,14 +428,14 @@ private:
     }
 
     void esegui(int c) {
-        if (daAudio) {   // nessuna sessione GSMTC: i tasti multimediali (li ascoltano MPC-HC, VLC, foobar2000...)
+        // senza sessione GSMTC (app chiusa o brano tenuto in pausa): tasti multimediali, che qualcuno ascolta
+        void* s = daAudio ? nullptr : sessione();
+        if (!s) {
             const WORD vk = c == AVANTI ? VK_MEDIA_NEXT_TRACK : c == INDIETRO ? VK_MEDIA_PREV_TRACK : VK_MEDIA_PLAY_PAUSE;
             keybd_event((BYTE)vk, 0, 0, 0);
             keybd_event((BYTE)vk, 0, KEYEVENTF_KEYUP, 0);
             return;
         }
-        void* s = sessione();
-        if (!s) return;
         const int i = c == PLAY_PAUSA ? 20 : c == AVANTI ? 16 : 17;   // TryTogglePlayPause / TrySkipNext / TrySkipPrevious
         void* op = nullptr;
         abi::metodo<abi::FnPtr>(s, i)(s, &op);
