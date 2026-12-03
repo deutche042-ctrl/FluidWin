@@ -917,7 +917,12 @@ public:
     void impostaOraNelDock(bool si) {
         if (si == oraNelDock) return;
         oraNelDock = si;
-        if (!si) { isola = {}; for (auto& r : rettStato) r = {}; statoSopra = statoPremuto = -1; }
+        if (!si) {
+            rettStato[ORA] = {};
+            if (statoSopra == ORA) statoSopra = -1;
+            if (statoPremuto == ORA) statoPremuto = -1;
+            if (!mostraLingua) { isola = {}; for (auto& r : rettStato) r = {}; statoSopra = statoPremuto = -1; }
+        }
         dirty = true;
     }
     // impostazioni del dock: a scomparsa (spento: resta su anche sopra le finestre ingrandite, che restano grandi
@@ -1117,6 +1122,12 @@ private:
     // "isola": isola e rettStato[ORA] sono il suo posto, cosi' etichetta (data lunga) e clic (notifiche) sono quelli di prima
     bool oraNelDock = false;
     double presenzaOraDock = 0, velocitaOraDock = 0;
+    bool mostraLingua = false;
+    double presenzaLinguaDock = 0, velocitaLinguaDock = 0;
+    HKL hklAttivo = nullptr;
+    std::wstring testoLingua, nomeLingua, misuratoLingua;
+    float larghezzaLingua = 0;
+    HWND ultimaFg = nullptr;
     // Testa del dock (1.3.0, notch a scomparsa): all'inizio del dock, speculare a ora e data in fondo, una capsula con la
     // musica (copertina e barrette), il timer in corso (anello e tempo che resta) e i segni di "Tieni sveglio" e "Non
     // disturbare". Col mouse sopra musica e timer mostrano i loro tasti (vedi statoTesta). Con il notch fisso non c'e'
@@ -1238,7 +1249,7 @@ private:
 
     // ---- isola di stato ----
     // isola: il centro di controllo (un solo pulsante, con rete e volume a colpo d'occhio) e, a parte, data e ora
-    enum { CONTROLLO, ORA, N_STATO };
+    enum { CONTROLLO, ORA, LINGUA, N_STATO };
     D2D1_RECT_F pillolaControllo{}, pillolaOra{};
     D2D1_RECT_F rettStato[N_STATO]{}, isola{};
     double evidenza[N_STATO]{};      // 0..1, sfondo dell'elemento sotto il mouse
@@ -2016,7 +2027,7 @@ private:
         // sul bordo in basso le zone sono solo due: sotto il dock (risale il dock) e da sotto l'isola di stato fino
         // all'angolo destro (risale l'isola). Lo spazio vuoto fra i due e i lati non fanno nulla
         // (isola tolta: mai. L'ora nel dock fa da isola per il mouse ma sta nel dock: la fa risalire la zona del dock)
-        const bool zonaIsola = !oraNelDock && isola.right > isola.left && x >= isola.left - 10 * dpi;
+        const bool zonaIsola = !(oraNelDock || mostraLingua) && isola.right > isola.left && x >= isola.left - 10 * dpi;
         const bool zonaDock = x >= zonaDockL - 10 * dpi && x <= zonaDockR + 10 * dpi;
         if (sulBordo(pt, schermo) && PtInRect(&schermo, pt) && (zonaIsola || zonaDock)) {
             bool &r = zonaIsola ? rivelatoI : rivelato;
@@ -2064,9 +2075,19 @@ private:
     // ora e data in fondo al dock: separatore e testo (larghezzaOra la misura render quando il testo cambia)
     // (ai lati l'ora e la data stanno una sopra l'altra nello spessore del dock: lungo il dock conta l'altezza delle due righe)
     float larghezzaCoda() const {
-        if (larghezzaOra <= 0) return 0;
-        const float contenuto = verticale() ? 46 * dpi : larghezzaOra + 16 * dpi;
-        return (GAP * 2 + 1 + contenuto * kOra()) * (float)std::clamp(presenzaOraDock, 0.0, 1.0);
+        const float pLingua = (float)std::clamp(presenzaLinguaDock, 0.0, 1.0);
+        const float pOra = larghezzaOra > 0 ? (float)std::clamp(presenzaOraDock, 0.0, 1.0) : 0.0f;
+        const float pCoda = std::max(pLingua, pOra);
+        if (pCoda <= 0.001f) return 0;
+        const float k = kOra();
+        const float wLingua = pLingua > 0.001f
+            ? (verticale() ? 40 * dpi : std::max(28 * dpi, larghezzaLingua + 16 * dpi)) * k * pLingua
+            : 0.0f;
+        const float wOra = pOra > 0.001f
+            ? (verticale() ? 46 * dpi : larghezzaOra + 16 * dpi) * k * pOra
+            : 0.0f;
+        const float gapFra = (wLingua > 0 && wOra > 0) ? GAP * std::min(pLingua, pOra) : 0.0f;
+        return (GAP * 2 + 1) * pCoda + wLingua + gapFra + wOra;
     }
     // testa del dock (musica e timer): capsula e separatore, scalati con la comparsa
     float larghezzaTesta() const { return testaK > 0.001 && largTesta > 0 ? (float)((largTesta + GAP * 2 + 1) * testaK) : 0; }
@@ -2480,6 +2501,15 @@ private:
         if (presenzaOraDock != obiettivoOra || velocitaOraDock != 0)
             movimento |= molla(presenzaOraDock, velocitaOraDock, obiettivoOra, 250, 1.0, 0.003);
 
+        // lingua della tastiera in fondo al dock (quando ci sono piu' layout installati)
+        if (mostraLingua && testoLingua != misuratoLingua) {
+            misuratoLingua = testoLingua;
+            larghezzaLingua = larghezzaTesto(testoLingua, fmtOra);
+        }
+        const double obiettivoLingua = mostraLingua ? 1.0 : 0.0;
+        if (presenzaLinguaDock != obiettivoLingua || velocitaLinguaDock != 0)
+            movimento |= molla(presenzaLinguaDock, velocitaLinguaDock, obiettivoLingua, 250, 1.0, 0.003);
+
         // testa del dock (notch a scomparsa): cosa mostra e quanto e' larga, prima della disposizione
         movimento |= statoTesta(t);
 
@@ -2601,52 +2631,127 @@ private:
             }
         }
 
-        // ora e data in fondo al dock (impostazione): un separatore, poi l'ora e sotto la data, dopo il centro di controllo
+        // coda del dock: lingua tastiera (se piu' di una) e/o ora e data in fondo al dock
         if (const float coda = larghezzaCoda(); coda > 0) {
             const float x0 = sinistra + tot - coda;
-            const float progresso = (float)std::clamp(presenzaOraDock, 0.0, 1.0);
-            const float alfa = progresso * progresso * (3 - 2 * progresso);
-            const float separatore = x0 + (GAP + 0.5f) * progresso;
-            pennello->SetColor(D2D1::ColorF(scuro ? 1.f : 0.f, scuro ? 1.f : 0.f, scuro ? 1.f : 0.f, 0.22f * alfa));
+            const float pLingua = (float)std::clamp(presenzaLinguaDock, 0.0, 1.0);
+            const float pOra = larghezzaOra > 0 ? (float)std::clamp(presenzaOraDock, 0.0, 1.0) : 0.0f;
+            const float pCoda = std::max(pLingua, pOra);
+            const float alfaCoda = pCoda * pCoda * (3 - 2 * pCoda);
+            const float separatore = x0 + (GAP + 0.5f) * pCoda;
+            pennello->SetColor(D2D1::ColorF(scuro ? 1.f : 0.f, scuro ? 1.f : 0.f, scuro ? 1.f : 0.f, 0.22f * alfaCoda));
             dc->DrawLine({separatore, yb - S * 0.85f}, {separatore, yb - S * 0.15f}, pennello, 1.0f);
-            const D2D1_RECT_F r = {x0 + (GAP * 2 + 1) * progresso, yb - S, x0 + coda, yb};
-            isola = oraNelDock ? D2D1_RECT_F{r.left, fondoT, r.right + PAD, fondoB} : D2D1_RECT_F{};
-            rettStato[ORA] = oraNelDock ? r : D2D1_RECT_F{};
+
+            const float k = kOra();
+            const float wLingua = pLingua > 0.001f
+                ? (verticale() ? 40 * dpi : std::max(28 * dpi, larghezzaLingua + 16 * dpi)) * k * pLingua
+                : 0.0f;
+            const float wOra = pOra > 0.001f
+                ? (verticale() ? 46 * dpi : larghezzaOra + 16 * dpi) * k * pOra
+                : 0.0f;
+            const float gapFra = (wLingua > 0 && wOra > 0) ? GAP * std::min(pLingua, pOra) : 0.0f;
+            float curX = x0 + (GAP * 2 + 1) * pCoda;
+
             rettStato[CONTROLLO] = {};
-            dc->PushAxisAlignedClip({r.left, fondoT, r.right, fondoB}, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            const double e = verso(evidenza[ORA], (statoSopra == ORA && mouseDentro) ? 1.0 : 0.0, 0.05);
-            if (e != evidenza[ORA]) movimento = true;
-            evidenza[ORA] = e;
-            const float s = statoPremuto == ORA ? 0.92f : 1.0f;   // si "schiaccia" un poco alla pressione
-            const float k = kOra();                              // icone piccole (e ai lati, testo largo): piu' piccolo (vedi kOra)
-            const float cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+            rettStato[LINGUA] = {};
+            rettStato[ORA] = {};
+            bool haIsola = false;
+            D2D1_RECT_F nuovaIsola{};
             const float h2 = 17 * dpi;                           // altezza di una riga (a grandezza piena)
-            // capsula attorno al testo: la stessa per il fondo e per l'evidenza del mouse
-            const float pw = (larghezzaOra / 2 + 8 * dpi) * k * s, ph = (h2 + 3 * dpi) * k * s;
-            const D2D1_ROUNDED_RECT capsula = {{cx - pw, cy - ph, cx + pw, cy + ph}, std::min(9 * dpi, ph) * raggio::fattore(), std::min(9 * dpi, ph) * raggio::fattore()};
-            dritto(cx, cy);   // (capsula e testo dritti: ai lati stanno nello spessore del dock)
-            // All'aumentare della trasparenza, il testo riceve un fondo di contrasto.
-            {
-                const float quanto = contrastoCapsule();
-                if (quanto > 0.02f) {
-                    pennello->SetColor(scuro ? D2D1::ColorF(0.12f, 0.12f, 0.14f, 0.5f * quanto * alfa) : D2D1::ColorF(1, 1, 1, 0.6f * quanto * alfa));
+
+            if (wLingua > 0) {
+                const float alfa = pLingua * pLingua * (3 - 2 * pLingua);
+                const D2D1_RECT_F r = {curX, yb - S, curX + wLingua, yb};
+                if (mostraLingua) {
+                    rettStato[LINGUA] = r;
+                    nuovaIsola = {r.left, fondoT, r.right + PAD, fondoB};
+                    haIsola = true;
+                }
+                dc->PushAxisAlignedClip({r.left, fondoT, r.right, fondoB}, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                const double e = verso(evidenza[LINGUA], (statoSopra == LINGUA && mouseDentro) ? 1.0 : 0.0, 0.05);
+                if (e != evidenza[LINGUA]) movimento = true;
+                evidenza[LINGUA] = e;
+                const float s = statoPremuto == LINGUA ? 0.92f : 1.0f;
+                const float cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+                const float largBase = std::max(28 * dpi, larghezzaLingua + 16 * dpi);
+                const float pw = (largBase / 2) * k * s, ph = (h2 + 3 * dpi) * k * s;
+                const float rad = std::min(9 * dpi, ph) * raggio::fattore();
+                const D2D1_ROUNDED_RECT capsula = {{cx - pw, cy - ph, cx + pw, cy + ph}, rad, rad};
+                dritto(cx, cy);
+                {
+                    const float quanto = contrastoCapsule();
+                    if (quanto > 0.02f) {
+                        pennello->SetColor(scuro ? D2D1::ColorF(0.12f, 0.12f, 0.14f, 0.5f * quanto * alfa) : D2D1::ColorF(1, 1, 1, 0.6f * quanto * alfa));
+                        dc->FillRoundedRectangle(capsula, pennello);
+                    }
+                }
+                if (e > 0.01) {
+                    pennello->SetColor(D2D1::ColorF(1, 1, 1, (scuro ? 0.12f : 0.55f) * (float)e * alfa));
                     dc->FillRoundedRectangle(capsula, pennello);
                 }
+                dritto(cx, cy, s * k);
+                const D2D1_COLOR_F ink = scuro ? D2D1::ColorF(1, 1, 1, 0.92f * alfa) : D2D1::ColorF(0.08f, 0.08f, 0.1f, 0.86f * alfa);
+                const float lt = largBase / 2;
+                pennello->SetColor(ink);
+                dc->DrawText(testoLingua.c_str(), (UINT32)testoLingua.size(), fmtOra, {cx - lt, cy - h2, cx + lt, cy + h2}, pennello);
+                piano();
+                dc->PopAxisAlignedClip();
+                curX += wLingua + gapFra;
             }
-            if (e > 0.01) {
-                pennello->SetColor(D2D1::ColorF(1, 1, 1, (scuro ? 0.12f : 0.55f) * (float)e * alfa));
-                dc->FillRoundedRectangle(capsula, pennello);
+
+            if (wOra > 0) {
+                const float alfa = pOra * pOra * (3 - 2 * pOra);
+                const D2D1_RECT_F r = {curX, yb - S, curX + wOra, yb};
+                if (oraNelDock) {
+                    rettStato[ORA] = r;
+                    if (haIsola) {
+                        nuovaIsola.left = std::min(nuovaIsola.left, r.left);
+                        nuovaIsola.right = std::max(nuovaIsola.right, r.right + PAD);
+                    } else {
+                        nuovaIsola = {r.left, fondoT, r.right + PAD, fondoB};
+                        haIsola = true;
+                    }
+                }
+                dc->PushAxisAlignedClip({r.left, fondoT, r.right, fondoB}, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                const double e = verso(evidenza[ORA], (statoSopra == ORA && mouseDentro) ? 1.0 : 0.0, 0.05);
+                if (e != evidenza[ORA]) movimento = true;
+                evidenza[ORA] = e;
+                const float s = statoPremuto == ORA ? 0.92f : 1.0f;   // si "schiaccia" un poco alla pressione
+                const float cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+                // capsula attorno al testo: la stessa per il fondo e per l'evidenza del mouse
+                const float pw = (larghezzaOra / 2 + 8 * dpi) * k * s, ph = (h2 + 3 * dpi) * k * s;
+                const D2D1_ROUNDED_RECT capsula = {{cx - pw, cy - ph, cx + pw, cy + ph}, std::min(9 * dpi, ph) * raggio::fattore(), std::min(9 * dpi, ph) * raggio::fattore()};
+                dritto(cx, cy);   // (capsula e testo dritti: ai lati stanno nello spessore del dock)
+                // All'aumentare della trasparenza, il testo riceve un fondo di contrasto.
+                {
+                    const float quanto = contrastoCapsule();
+                    if (quanto > 0.02f) {
+                        pennello->SetColor(scuro ? D2D1::ColorF(0.12f, 0.12f, 0.14f, 0.5f * quanto * alfa) : D2D1::ColorF(1, 1, 1, 0.6f * quanto * alfa));
+                        dc->FillRoundedRectangle(capsula, pennello);
+                    }
+                }
+                if (e > 0.01) {
+                    pennello->SetColor(D2D1::ColorF(1, 1, 1, (scuro ? 0.12f : 0.55f) * (float)e * alfa));
+                    dc->FillRoundedRectangle(capsula, pennello);
+                }
+                // testo disegnato a grandezza piena e rimpicciolito attorno al centro (pressione e icone piccole)
+                dritto(cx, cy, s * k);
+                const D2D1_COLOR_F ink = scuro ? D2D1::ColorF(1, 1, 1, 0.92f * alfa) : D2D1::ColorF(0.08f, 0.08f, 0.1f, 0.86f * alfa);
+                const float lt = larghezzaOra / 2 + 8 * dpi;
+                pennello->SetColor(ink);
+                dc->DrawText(testoOra.c_str(), (UINT32)testoOra.size(), fmtOra, {cx - lt, cy - h2 - 1 * dpi, cx + lt, cy + 1 * dpi}, pennello);
+                pennello->SetColor({ink.r, ink.g, ink.b, ink.a * 0.72f});
+                dc->DrawText(testoData.c_str(), (UINT32)testoData.size(), fmtData, {cx - lt, cy + 1 * dpi, cx + lt, cy + h2 - 1 * dpi}, pennello);
+                piano();
+                dc->PopAxisAlignedClip();
             }
-            // testo disegnato a grandezza piena e rimpicciolito attorno al centro (pressione e icone piccole)
-            dritto(cx, cy, s * k);
-            const D2D1_COLOR_F ink = scuro ? D2D1::ColorF(1, 1, 1, 0.92f * alfa) : D2D1::ColorF(0.08f, 0.08f, 0.1f, 0.86f * alfa);
-            const float lt = larghezzaOra / 2 + 8 * dpi;
-            pennello->SetColor(ink);
-            dc->DrawText(testoOra.c_str(), (UINT32)testoOra.size(), fmtOra, {cx - lt, cy - h2 - 1 * dpi, cx + lt, cy + 1 * dpi}, pennello);
-            pennello->SetColor({ink.r, ink.g, ink.b, ink.a * 0.72f});
-            dc->DrawText(testoData.c_str(), (UINT32)testoData.size(), fmtData, {cx - lt, cy + 1 * dpi, cx + lt, cy + h2 - 1 * dpi}, pennello);
-            piano();
-            dc->PopAxisAlignedClip();
+
+            isola = haIsola ? nuovaIsola : D2D1_RECT_F{};
+        } else {
+            isola = {};
+            rettStato[CONTROLLO] = {};
+            rettStato[LINGUA] = {};
+            rettStato[ORA] = {};
         }
 
         // testa del dock (musica e timer, notch a scomparsa): all'inizio, prima della prima icona
@@ -3210,6 +3315,7 @@ private:
                 wchar_t b[32]; swprintf(b, 32, L" \u00b7 volume %d%%", (int)std::lround(volume * 100)); return s + b;
             }
             case ORA:      return testoDataLunga;
+            case LINGUA:   return nomeLingua;
         }
         return L"";
     }
@@ -3298,6 +3404,29 @@ private:
     // ora, volume e rete; ogni 500 ms (rete ogni 2 s). Ridisegna solo se qualcosa e' cambiato
     void aggiornaStato(bool tutto) {
         bool cambiato = false;
+        if (const HWND fg = GetForegroundWindow()) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(fg, &pid);
+            if (pid != GetCurrentProcessId()) ultimaFg = fg;
+        }
+        const int nTast = sistema::Sistema::numeroTastiere();
+        const bool nuovaMostra = nTast > 1;
+        if (nuovaMostra) {
+            const HKL hkl = sistema::Sistema::layoutAttivo(ultimaFg);
+            if (hkl != hklAttivo || !mostraLingua) {
+                hklAttivo = hkl;
+                sistema::Sistema::descriviTastiera(hkl, testoLingua, nomeLingua);
+                cambiato = true;
+            }
+        }
+        if (nuovaMostra != mostraLingua) {
+            mostraLingua = nuovaMostra;
+            if (!mostraLingua) {
+                if (statoSopra == LINGUA) statoSopra = -1;
+                if (statoPremuto == LINGUA) statoPremuto = -1;
+            }
+            cambiato = true;
+        }
         SYSTEMTIME st; GetLocalTime(&st);
         wchar_t b[96];
         swprintf(b, 96, L"%02d:%02d", st.wHour, st.wMinute);
@@ -3382,7 +3511,33 @@ private:
     void azioneStato(int i) {
         switch (i) {
             case CONTROLLO: apriPannello(P_CONTROLLO); break;   // pannelli nostri: quelli di Windows fanno risalire la barra
-            case ORA:      apriCentro(P_NOTIFICHE); break;     // notifiche e calendario, come un clic sul notch
+            case ORA:       apriCentro(P_NOTIFICHE); break;     // notifiche e calendario, come un clic sul notch
+            case LINGUA:    menuTastiere(); break;
+        }
+    }
+
+    void menuTastiere() {
+        const auto lista = sistema::Sistema::tastiere(ultimaFg);
+        std::vector<menu::Voce> voci = {menu::titolo(testi::t(L"Tastiera", L"Keyboard"))};
+        for (size_t i = 0; i < lista.size(); i++) {
+            auto v = menu::voce(lista[i].nome, static_cast<UINT>(i + 1));
+            v.spuntata = lista[i].attiva;
+            voci.push_back(std::move(v));
+        }
+        if (!lista.empty()) voci.push_back(menu::separatore());
+        voci.push_back(menu::voce(testi::t(L"Impostazioni tastiera", L"Keyboard settings"), 1000));
+        const RECT rs = aSchermo(rettStato[LINGUA]);
+        const POINT pt = {(rs.left + rs.right) / 2, (rs.top + rs.bottom) / 2};
+        SetForegroundWindow(icone);
+        const int s = static_cast<int>(menu::mostra(voci, puntoMenu(pt), icone, lato == 0));
+        if (s == 1000) {
+            apriPagina(L"ms-settings:typing");
+        } else if (s >= 1 && s <= static_cast<int>(lista.size())) {
+            const HKL scelto = lista[static_cast<size_t>(s - 1)].hkl;
+            sistema::Sistema::impostaTastiera(scelto, ultimaFg);
+            hklAttivo = scelto;
+            sistema::Sistema::descriviTastiera(scelto, testoLingua, nomeLingua);
+            dirty = true;
         }
     }
 
@@ -4826,7 +4981,7 @@ private:
                 const bool isola = d->sullIsola(d->mouseX, d->mouseY);
                 // (l'ora in fondo al dock e' parte del dock: l'ingrandimento resta, altrimenti il dock si stringerebbe
                 // e l'ora scapperebbe da sotto il mouse, per poi tornare)
-                d->mouseSulDock = !isola || d->oraNelDock;
+                d->mouseSulDock = !isola || d->oraNelDock || d->mostraLingua;
                 const int statoPrima = d->statoSopra;
                 d->statoSopra = isola ? d->statoInPunto(d->mouseX, d->mouseY) : -1;
                 // mouse arrivato sull'ora: le notifiche si cominciano a leggere, cosi' al clic sono quasi pronte
