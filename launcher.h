@@ -806,6 +806,7 @@ inline auto Motore::disegnaIconaApp(const D2D1_RECT_F& r, float alfa, bool scuro
 
 // restituisce false se il launcher si e' appena chiuso
 inline auto Motore::renderLauncher() -> bool {
+    if (launcherDalDock) allineaLauncherAlDock();   // prima di disegnare: la finestra prende subito la larghezza del vetro
     // scala con una molla: apre con un piccolo rimbalzo (gelatina), rientra nell'icona rapida e senza
     // in chiusura lo stesso movimento all'indietro: rientra nell'icona con la molla e sfuma solo nell'ultimo tratto
     bool anim;
@@ -928,7 +929,6 @@ inline auto Motore::renderLauncher() -> bool {
     controllaGpu(dc->EndDraw());
     dc->SetTarget(bersaglio);
     lAnim = anim; lDirty = false;
-    if (launcherDalDock) allineaLauncherAlDock();
     posizionaLauncher();
     return true;
 }
