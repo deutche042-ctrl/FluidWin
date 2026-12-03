@@ -1050,7 +1050,16 @@ static bool schermoInteroAttivo() {
 
 // da chiamare quando schermoInteroAttivo() ha appena detto si'
 static bool giocoASchermoIntero() {
-    return impostazioni::valori().dockGioco && giocoFinestra(GetForegroundWindow());
+    // solo se la finestra copre davvero lo schermo: la modalita' presentazione di Windows puo' essere accesa
+    // anche con una finestra normale, e un gioco in finestra non deve togliere il dock del tutto
+    HWND fg = GetForegroundWindow();
+    if (!fg) return false;
+    RECT r; GetWindowRect(fg, &r);
+    MONITORINFO mi{}; mi.cbSize = sizeof(mi);
+    GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mi);
+    const RECT& m = mi.rcMonitor;
+    if (!(r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom)) return false;
+    return impostazioni::valori().dockGioco && giocoFinestra(fg);
 }
 
 static StatoSchermo statoSchermoAttuale() {
