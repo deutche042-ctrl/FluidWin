@@ -2444,8 +2444,9 @@ private:
             movimento = true;
         }
 
-        // molla dell'ingrandimento: solo col mouse sul dock (non sull'isola di stato)
-        const double obiettivo = (mouseDentro && mouseSulDock) ? 1.0 : 0.0, dt = dtFotogramma / 2;
+        // molla dell'ingrandimento: solo col mouse sul dock (non sull'isola di stato o con pannelli agganciati al dock)
+        const bool pausaLente = centroDalDock || launcherDalDock;
+        const double obiettivo = (mouseDentro && mouseSulDock && !pausaLente) ? 1.0 : 0.0, dt = dtFotogramma / 2;
         const double kMolla = 520, smorz = 2 * std::sqrt(kMolla) * 0.95;
         for (int i = 0; i < 2; i++) { const double acc = kMolla * (obiettivo - lente) - smorz * lenteVel; lenteVel += acc * dt; lente += lenteVel * dt; }
         if (std::abs(obiettivo - lente) < 0.001 && std::abs(lenteVel) < 0.01) { lente = obiettivo; lenteVel = 0; }
@@ -2492,7 +2493,7 @@ private:
 
         // tirato dal mouse: il fondo si allunga un poco verso il puntatore e torna con una piccola oscillazione
         double tx = 0, ty = 0;
-        if (mouseDentro && mouseSulDock) {
+        if (mouseDentro && mouseSulDock && !pausaLente) {
             tx = std::clamp((mouseX - W / 2.0f) / (tot / 2 + PAD), -1.0f, 1.0f) * 7 * dpi;
             ty = 5 * dpi;
         }
@@ -2528,7 +2529,7 @@ private:
             allineaPannelloAlDock();
             usa(slot);
         }
-        applicaVetroCentro();
+        if (!(centroDalDock && pannelloDaDisegnare()) && !(launcherDalDock && launcherDaDisegnare())) applicaVetroCentro();
         zonaDockL = fondoL; zonaDockR = fondoR;
 
         // icone (la trascinata per ultima, sopra le altre)
@@ -3919,12 +3920,36 @@ private:
 
     void posizionaVetri() {
         vetroDaRiposizionare = false;
-        SetWindowPos(icone, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        for (HWND v : {vetro, vetroStato, vetroOra}) SetWindowPos(v, icone, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        if (centroDalDock) { const int slot = slotCorrente; ordinaSchede(); usa(slot); }
-        // launcher nato dal dock: sopra le icone e quindi sopra il vetro del dock che gli fa da fondo (senza, il vetro
-        // sfocato finiva sopra il contenuto del launcher)
-        if (launcherDalDock && launcher) SetWindowPos(launcher, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        HWND ordine[8]{};
+        int n = 0;
+        auto accoda = [&](HWND h) { if (h) ordine[n++] = h; };
+        if (centroDalDock) {
+            const int slot = slotCorrente;
+            usa(0);
+            const bool primaZero = davanti || altra.pannelloTipo == P_NESSUNO;
+            HWND c0 = pannello, v0 = vetroPannello, c1 = altra.pannello, v1 = altra.vetroPannello;
+            usa(slot);
+            accoda(primaZero ? c0 : c1);
+            accoda(primaZero ? v0 : v1);
+            accoda(primaZero ? c1 : c0);
+            accoda(primaZero ? v1 : v0);
+        } else if (launcherDalDock) {
+            accoda(launcher);
+        }
+        accoda(icone);
+        accoda(vetro);
+        accoda(vetroStato);
+        accoda(vetroOra);
+        if (n == 0) return;
+        const UINT f = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        HDWP hdwp = BeginDeferWindowPos(n);
+        if (hdwp) {
+            for (int i = 0; i < n && hdwp; i++)
+                hdwp = DeferWindowPos(hdwp, ordine[i], i == 0 ? HWND_TOPMOST : ordine[i - 1], 0, 0, 0, 0, f);
+            if (hdwp && EndDeferWindowPos(hdwp)) return;
+        }
+        for (int i = 0; i < n; i++)
+            SetWindowPos(ordine[i], i == 0 ? HWND_TOPMOST : ordine[i - 1], 0, 0, 0, 0, f);
     }
 
     // ---- launcher: tutte le app, con la ricerca (tasto Win o icona "App" del dock) ----
