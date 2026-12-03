@@ -2736,9 +2736,9 @@ private:
         const musica::Brano& br = notch.musicaOra();
         if (br.c && br.suona) ultimaMusica = t;
         const bool fisso = notch.fisso();
-        // in pausa resta 8 s (e finche' ci sono sopra il mouse o un tasto premuto): pausa e ripresa non fanno ballare il dock
+        // in pausa resta finche' la sorgente e' aperta (o 8 s se la sorgente e' sparita): pausa e ripresa non fanno ballare il dock
         const bool sullaMusica = mouseDentro && testaMusica && dentro(rettMus, mouseX, mouseY);
-        testaMusica = !fisso && br.c && (br.suona || t - ultimaMusica < 8 || sullaMusica || (tastoPremuto >= 0 && tastoPremuto <= 2));
+        testaMusica = !fisso && (br.suona || br.presente || (br.c && t - ultimaMusica < 8) || sullaMusica || (tastoPremuto >= 0 && tastoPremuto <= 2));
         testaTimer = !fisso && comodita::timerAttivo();
         const bool sv = !fisso && comodita::sveglio(), si = !fisso && comodita::silenzio();
         if (sv && !testaSveglio) tSveglio = t;      // (comparsa: rimbalzo e onda)
@@ -2815,8 +2815,8 @@ private:
         // anche col dock giu' (nessun disegno): gli 8 s della pausa contano da quando ha smesso davvero (R20261120-141156-S2)
         if (br.c && br.suona) ultimaMusica = adesso();
         const UINT f = (notch.fisso() ? 1u : 0u) | (br.c ? 2u : 0u) | (br.suona ? 4u : 0u) | (comodita::timerAttivo() ? 8u : 0u) |
-                       (comodita::sveglio() ? 16u : 0u) | (comodita::silenzio() ? 32u : 0u) | (br.versione << 6);
-        const bool scaduta = testaMusica && !br.suona && adesso() - ultimaMusica >= 8;
+                       (comodita::sveglio() ? 16u : 0u) | (comodita::silenzio() ? 32u : 0u) | (br.presente ? 64u : 0u) | (br.versione << 7);
+        const bool scaduta = testaMusica && !br.suona && !br.presente && adesso() - ultimaMusica >= 8;
         if (f == firmaTesta && !scaduta) return false;
         firmaTesta = f;
         return true;
