@@ -139,7 +139,8 @@ inline std::wstring minuscolo(std::wstring s) {
 // il processo della sorgente e' ancora aperto? (e non e' un altro processo con lo stesso pid)
 inline bool processoVivo(DWORD pid, const std::wstring& exeAtteso = L"") {
     if (!pid) return false;
-    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    // SYNCHRONIZE serve a WaitForSingleObject: senza, l'attesa fallisce e un processo vivo sembrerebbe chiuso
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
     // accesso negato: non possiamo provarlo morto, quindi lo teniamo vivo
     if (!p) return GetLastError() == ERROR_ACCESS_DENIED;
     const bool vivo = WaitForSingleObject(p, 0) == WAIT_TIMEOUT;
@@ -375,6 +376,8 @@ private:
         }
         const ULONGLONG ora = GetTickCount64();
         if (b.c) ultimoVivo = ora;
+        // un brano nuovo (o un'altra app) riparte da adesso col silenzio: non eredita quello della sorgente di prima
+        if (b.c && (b.pid != brano.pid || b.aumid != brano.aumid || b.titolo != brano.titolo)) ultimoSuono = ora;
         if (b.suona) ultimoSuono = ora;
         // Niente sessione e niente audio: se il processo della sorgente e' ancora aperto il brano resta
         // (in pausa si riprende dal dock). Sparisce quando il processo si chiude; i browser restano
@@ -394,14 +397,16 @@ private:
             (b.pid ? eBrowser(b.exe) : eBrowser(b.aumid))) {
             b = Brano{};
         }
-        // sorgente sparita: il brano resta ancora 8 s (la testa del dock lo mostra), poi si toglie
+        // sorgente sparita: il brano resta ancora 8 s (la testa del dock lo mostra), poi si toglie.
+        // 1 = coda gia' finita: senza la sentinella la lettura di conferma la faceva ripartire da capo,
+        // e il brano non spariva mai.
         if (!b.c) {
             if (sparitoDa == 0 && brano.c) sparitoDa = ora;
-            if (sparitoDa && ora - sparitoDa < 8000) {
+            if (sparitoDa > 1 && ora - sparitoDa < 8000) {
                 b = brano;
                 b.c = true; b.suona = false; b.presente = false;
                 b.versione = brano.versione;
-            } else sparitoDa = 0;
+            } else if (sparitoDa > 1) sparitoDa = 1;
         } else sparitoDa = 0;
         // daAudio solo se il brano viene davvero dall'audio di Windows (quelli hanno il pid)
         daAudio = b.pid != 0;
