@@ -20,6 +20,8 @@
 #include <wbemidl.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <cwchar>
+#include <cwctype>
 #include <memory>
 #include <string>
 #include <vector>
@@ -160,6 +162,78 @@ public:
             ok &= SUCCEEDED(metodoS<HRESULT (STDMETHODCALLTYPE*)(void*, LPCWSTR, int)>(pc, 13)(pc, id.c_str(), ruolo));   // SetDefaultEndpoint
         rilasciaS(pc);
         return ok;
+    }
+
+    // ---- lingua tastiera ----
+    struct Tastiera { HKL hkl = nullptr; std::wstring sigla; std::wstring nome; bool attiva = false; };
+    static HWND finestraInput(HWND fg) {
+        if (fg && !IsWindow(fg)) fg = nullptr;
+        if (!fg) fg = GetForegroundWindow();
+        if (!fg) return nullptr;
+        wchar_t cls[64] = L"";
+        if (GetClassNameW(fg, cls, 64) > 0 && wcscmp(cls, L"ApplicationFrameWindow") == 0) {
+            if (HWND core = FindWindowExW(fg, nullptr, L"Windows.UI.Core.CoreWindow", nullptr)) fg = core;
+        }
+        GUITHREADINFO gti{}; gti.cbSize = sizeof(gti);
+        const DWORD tid = GetWindowThreadProcessId(fg, nullptr);
+        if (tid && GetGUIThreadInfo(tid, &gti) && gti.hwndFocus) return gti.hwndFocus;
+        return fg;
+    }
+    static HKL layoutAttivo(HWND fg = nullptr) {
+        HWND target = finestraInput(fg);
+        const DWORD tid = target ? GetWindowThreadProcessId(target, nullptr) : 0;
+        HKL hkl = GetKeyboardLayout(tid);
+        return hkl ? hkl : GetKeyboardLayout(0);
+    }
+    static int numeroTastiere() {
+        return GetKeyboardLayoutList(0, nullptr);
+    }
+    static void descriviTastiera(HKL hkl, std::wstring& sigla, std::wstring& nome) {
+        const LANGID lang = LOWORD(reinterpret_cast<ULONG_PTR>(hkl));
+        const LCID lcid = MAKELCID(lang, SORT_DEFAULT);
+        wchar_t buf[128] = L"";
+        if (GetLocaleInfoW(lcid, LOCALE_SISO639LANGNAME, buf, 16) > 0 ||
+            GetLocaleInfoW(lcid, LOCALE_SISO639LANGNAME2, buf, 16) > 0) {
+            sigla = buf;
+            for (wchar_t& c : sigla) c = static_cast<wchar_t>(towupper(c));
+        } else if (lang) {
+            swprintf(buf, 16, L"%04X", static_cast<unsigned>(lang));
+            sigla = buf;
+        } else {
+            sigla = L"??";
+        }
+        buf[0] = L'\0';
+        if (GetLocaleInfoW(lcid, LOCALE_SLOCALIZEDDISPLAYNAME, buf, 128) > 0 ||
+            GetLocaleInfoW(lcid, LOCALE_SENGLISHDISPLAYNAME, buf, 128) > 0) {
+            nome = buf;
+        } else {
+            nome = sigla;
+        }
+    }
+    static std::vector<Tastiera> tastiere(HWND fg = nullptr) {
+        const int n = GetKeyboardLayoutList(0, nullptr);
+        if (n <= 0) return {};
+        std::vector<HKL> lista(static_cast<size_t>(n));
+        const int letti = GetKeyboardLayoutList(n, lista.data());
+        if (letti <= 0) return {};
+        lista.resize(static_cast<size_t>(letti));
+        const HKL att = layoutAttivo(fg);
+        std::vector<Tastiera> out;
+        out.reserve(lista.size());
+        for (HKL h : lista) {
+            if (std::any_of(out.begin(), out.end(), [h](const Tastiera& t) { return t.hkl == h; })) continue;
+            Tastiera t;
+            t.hkl = h;
+            descriviTastiera(h, t.sigla, t.nome);
+            t.attiva = (h == att);
+            out.push_back(std::move(t));
+        }
+        return out;
+    }
+    static bool impostaTastiera(HKL hkl, HWND fg = nullptr) {
+        HWND target = finestraInput(fg);
+        if (!target) return false;
+        return PostMessageW(target, WM_INPUTLANGCHANGEREQUEST, 0, reinterpret_cast<LPARAM>(hkl)) != 0;
     }
 
 private:
