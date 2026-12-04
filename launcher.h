@@ -222,15 +222,19 @@ inline auto Motore::elencaTutteApp() -> std::vector<AppL> {
                 AppL a; a.nome = n; a.avvio = std::wstring(L"shell:AppsFolder\\") + par; a.minuscolo = minuscolo(n);
                 // se la voce e' un collegamento, si tiene anche l'eseguibile vero: alcune app (CurseForge) hanno un
                 // AppUserModelID che Windows fa partire da un host diverso (Overwolf); l'exe diretto evita lo scambio
-                IPropertyStore* ps = nullptr;
-                if (SUCCEEDED(it->GetPropertyStore(GPS_DEFAULT, IID_PPV_ARGS(&ps))) && ps) {
-                    PROPVARIANT pv; PropVariantInit(&pv);
-                    if (SUCCEEDED(ps->GetValue(PKEY_Link_TargetParsingPath, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal) {
-                        std::wstring exe = pv.pwszVal;
-                        if (exe.size() > 4 && minuscolo(exe.substr(exe.size() - 4)) == L".exe") a.eseguibile = exe;
+                IShellItem2* it2 = nullptr;
+                if (SUCCEEDED(it->QueryInterface(IID_PPV_ARGS(&it2))) && it2) {
+                    IPropertyStore* ps = nullptr;
+                    if (SUCCEEDED(it2->GetPropertyStore(GPS_DEFAULT, IID_PPV_ARGS(&ps))) && ps) {
+                        PROPVARIANT pv; PropVariantInit(&pv);
+                        if (SUCCEEDED(ps->GetValue(PKEY_Link_TargetParsingPath, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal) {
+                            std::wstring exe = pv.pwszVal;
+                            if (exe.size() > 4 && minuscolo(exe.substr(exe.size() - 4)) == L".exe") a.eseguibile = exe;
+                        }
+                        PropVariantClear(&pv);
+                        ps->Release();
                     }
-                    PropVariantClear(&pv);
-                    ps->Release();
+                    it2->Release();
                 }
                 nuove.push_back(std::move(a));
             }
