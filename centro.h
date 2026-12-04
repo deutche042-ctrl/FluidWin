@@ -1187,12 +1187,15 @@ inline auto Motore::disegnaSfondo(bool scuro, D2D1_COLOR_F ink) -> void {
         const size_t end = std::min(appSfondo.size(), start + (size_t)perPag);
         for (size_t i = start; i < end; i++) {
             const size_t localIdx = i - start;
-            const float x = m + (localIdx % 4) * tw + dx, y = top + (localIdx / 4) * th;
+            const size_t inizioRiga = (localIdx / 4) * 4;
+            const size_t inRiga = std::min<size_t>(4, end - start - inizioRiga);
+            const float xRiga = m + (PW - 2 * m - (float)inRiga * tw) / 2;   // righe incomplete: centrate
+            const float x = xRiga + (localIdx % 4) * tw + dx, y = top + (localIdx / 4) * th;
             const D2D1_RECT_F r = {x + 2 * dpi, y, x + tw - 2 * dpi, y + th - 6 * dpi};
             const int e = interattiva ? aggiungi(r, A_APP, (int)i) : -1;
             if (e >= 0) evidenzia(e, r, scuro, 6 * dpi);
             const float s = (e >= 0 && e == pPremuto) ? 0.9f : 1.0f;   // si "schiaccia" alla pressione
-            const float cx = (r.left + r.right) / 2, cy = r.top + 30 * dpi, l = 22 * dpi * s;
+            const float cx = (r.left + r.right) / 2, cy = r.top + 32 * dpi, l = 24 * dpi * s;
             if (appSfondo[i].icona)
                 dc->DrawBitmap(appSfondo[i].icona, D2D1::RectF(cx - l, cy - l, cx + l, cy + l), pagAlfa, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
             else {
@@ -1200,7 +1203,9 @@ inline auto Motore::disegnaSfondo(bool scuro, D2D1_COLOR_F ink) -> void {
                 dc->FillRoundedRectangle({{cx - l, cy - l, cx + l, cy + l}, 10 * dpi, 10 * dpi}, pennello);
             }
             pennello->SetColor({ink.r, ink.g, ink.b, ink.a * pagAlfa});
-            scrivi(appSfondo[i].nome, fmtNome, {r.left + 3 * dpi, cy + 26 * dpi, r.right - 3 * dpi, cy + 44 * dpi});
+            const float lw = larghezzaTesto(appSfondo[i].nome, fmtNome);
+            const float tleft = (lw < r.right - r.left - 8 * dpi) ? cx - lw / 2 : r.left + 4 * dpi;   // etichetta centrata
+            scrivi(appSfondo[i].nome, fmtNome, {tleft, cy + 28 * dpi, r.right - 4 * dpi, cy + 46 * dpi});
         }
     }
     dc->PopAxisAlignedClip();
@@ -3358,6 +3363,40 @@ inline auto Motore::elencaAppSfondo() -> std::vector<AppSfondo> {
             nuove.push_back(std::move(a));
         }
     }
+    // completo l'elenco con le app che hanno una finestra visibile ma nessuna icona nell'area di notifica:
+    // "In background" deve mostrare tutte le app aperte, non solo quelle di tray
+    {
+        std::vector<std::wstring> gia;
+        for (const auto& a : nuove) gia.push_back(a.exe);
+        struct C { std::vector<std::wstring>* gia; std::vector<AppSfondo>* out; const std::wstring* proprio; };
+        C c{&gia, &nuove, &proprio};
+        EnumWindows([](HWND h, LPARAM l) -> BOOL {
+            C* c = reinterpret_cast<C*>(l);
+            if (!IsWindowVisible(h) || GetWindow(h, GW_OWNER) || GetWindowTextLengthW(h) <= 0) return TRUE;
+            if (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return TRUE;
+            DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+            if (!pid) return TRUE;
+            HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (!p) return TRUE;
+            wchar_t percorso[MAX_PATH]; DWORD n = MAX_PATH; std::wstring exe;
+            if (QueryFullProcessImageNameW(p, 0, percorso, &n)) exe.assign(percorso, n);
+            CloseHandle(p);
+            if (exe.empty()) return TRUE;
+            exe = minuscolo(exe);
+            const size_t barra = exe.find_last_of(L'\\');
+            const std::wstring base = barra == std::wstring::npos ? exe : exe.substr(barra + 1);
+            // i gusci di Windows (riquadri delle app dello Store, menu Start, tastiera...) non sono app dell'utente
+            if (base == L"explorer.exe" || base == L"applicationframehost.exe" || base == L"shellexperiencehost.exe" ||
+                base == L"startmenuexperiencehost.exe" || base == L"searchhost.exe" || base == L"textinputhost.exe" ||
+                base == L"lockapp.exe" || base == L"runtimebroker.exe" || base == L"sihost.exe" || base == L"dllhost.exe")
+                return TRUE;
+            if (exe == *c->proprio || std::find(c->gia->begin(), c->gia->end(), exe) != c->gia->end()) return TRUE;
+            c->gia->push_back(exe);
+            AppSfondo a; a.exe = exe; a.nome = nomeExe(exe); if (a.nome.empty()) a.nome = exe; a.avvio = exe;
+            c->out->push_back(std::move(a));
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&c));
+    }
     std::sort(nuove.begin(), nuove.end(), [](const AppSfondo& a, const AppSfondo& b) { return minuscolo(a.nome) < minuscolo(b.nome); });
     return nuove;
 }
@@ -3439,12 +3478,78 @@ inline bool mostraFinestraNascosta(const std::wstring& exe) {
     return c.fatto;
 }
 
+// finestra principale di un eseguibile (visibile o no): serve al menu vero dell'app e a "Chiudi finestra"
+inline HWND finestraDiExe(const std::wstring& exe) {
+    struct C { const std::wstring& exe; HWND trovata = nullptr; };
+    C c{exe};
+    EnumWindows([](HWND h, LPARAM l) -> BOOL {
+        C* c = reinterpret_cast<C*>(l);
+        if (GetWindow(h, GW_OWNER) || GetWindowTextLengthW(h) <= 0) return TRUE;
+        if (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return TRUE;
+        DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+        if (!pid) return TRUE;
+        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!p) return TRUE;
+        wchar_t percorso[MAX_PATH]; DWORD n = MAX_PATH; bool uguale = false;
+        if (QueryFullProcessImageNameW(p, 0, percorso, &n)) uguale = minuscolo(std::wstring(percorso, n)) == minuscolo(c->exe);
+        CloseHandle(p);
+        if (!uguale) return TRUE;
+        if (!IsWindowVisible(h) && !IsIconic(h)) return TRUE;   // prima una finestra vera
+        c->trovata = h;
+        return FALSE;
+    }, reinterpret_cast<LPARAM>(&c));
+    return c.trovata;
+}
+
+// Il menu del tasto destro dell'app, lo stesso della sua icona nella barra di Windows: le voci della shell
+// (Apri, Apri con, Proprieta'...) piu' "Chiudi finestra". Niente menu unificato inventato.
+inline void menuAppSfondo(const std::wstring& exe, POINT pt, HWND h) {
+    const HWND fin = finestraDiExe(exe);
+    const UINT ID_APRI = 1, ID_CHIUDI = 2, PRIMO_SHELL = 100;
+    IShellItem* it = nullptr;
+    IContextMenu* cm = nullptr;
+    HMENU m = CreatePopupMenu();
+    IContextMenu2* cm2 = nullptr; IContextMenu3* cm3 = nullptr;
+    if (m && SUCCEEDED(SHCreateItemFromParsingName(exe.c_str(), nullptr, IID_PPV_ARGS(&it)))) {
+        it->BindToHandler(nullptr, BHID_SFUIObject, IID_PPV_ARGS(&cm));
+        it->Release();
+    }
+    std::vector<menu::Voce> voci = {menu::voce(testi::t(L"Apri", L"Open"), ID_APRI), menu::separatore()};
+    if (cm && m && SUCCEEDED(cm->QueryContextMenu(m, 0, PRIMO_SHELL, PRIMO_SHELL + 0x6F00, CMF_NORMAL))) {
+        cm->QueryInterface(IID_PPV_ARGS(&cm2)); cm->QueryInterface(IID_PPV_ARGS(&cm3));
+        for (auto& v : menu::daHmenu(m)) voci.push_back(v);
+    }
+    if (fin) { voci.push_back(menu::separatore()); voci.push_back(menu::voce(testi::t(L"Chiudi finestra", L"Close window"), ID_CHIUDI)); }
+    auto prepara = [&](HMENU s) {
+        if (cm3) { LRESULT r = 0; cm3->HandleMenuMsg2(WM_INITMENUPOPUP, (WPARAM)s, 0, &r); }
+        else if (cm2) cm2->HandleMenuMsg(WM_INITMENUPOPUP, (WPARAM)s, 0);
+    };
+    const UINT cmd = menu::mostra(voci, pt, h, false, prepara);
+    if (cmd == ID_APRI) ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    else if (cmd == ID_CHIUDI && fin) PostMessageW(fin, WM_CLOSE, 0, 0);
+    else if (cmd >= PRIMO_SHELL && cm) {
+        CMINVOKECOMMANDINFOEX ci{}; ci.cbSize = sizeof(ci);
+        ci.fMask = CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE;
+        ci.hwnd = h; ci.lpVerb = MAKEINTRESOURCEA(cmd - PRIMO_SHELL); ci.lpVerbW = MAKEINTRESOURCEW(cmd - PRIMO_SHELL);
+        ci.nShow = SW_SHOWNORMAL; ci.ptInvoke = pt;
+        cm->InvokeCommand((CMINVOKECOMMANDINFO*)&ci);
+    }
+    if (cm3) cm3->Release();
+    if (cm2) cm2->Release();
+    if (cm) cm->Release();
+    if (m) DestroyMenu(m);
+}
+
 inline auto Motore::apriAppSfondo(const AppSfondo& a) -> void {
     if (a.avvio == L"*fluidwin") {   // FluidWin stesso: il suo menu (pausa, esci)
         nascondiPannello();   // il menu blocca il disegno finche' resta aperto: niente dissolvenza a meta'
         PostMessageW(FindWindowW(L"FluidWin.Messaggi", nullptr), WM_APP + 1, 1, WM_LBUTTONUP);
     } else if (a.avvio.empty()) {
         pannelloWindows();
+    } else if (HWND f = finestraDiExe(a.exe)) {
+        // gia' aperta: la si riporta davanti, come l'icona nella barra di Windows (niente seconda istanza)
+        ShowWindowAsync(f, IsIconic(f) ? SW_RESTORE : SW_SHOW);
+        SetForegroundWindow(f);
     } else if (mostraFinestraNascosta(a.exe)) {
         // niente da lanciare: la finestra dell'app c'era ed e' stata mostrata
     } else {
@@ -3801,14 +3906,8 @@ inline LRESULT CALLBACK Motore::procPannello(HWND h, UINT m, WPARAM w, LPARAM l)
             POINT pt{(LONG)x, (LONG)y}; ClientToScreen(h, &pt);
             const int indice = d->elementi[e].indice;
             const std::wstring exe = indice >= 0 && indice < (int)d->appSfondo.size() ? d->appSfondo[indice].exe : L"";
-            const int s = (int)d->menuScheda({menu::voce(testi::t(L"Apri", L"Open"), 1), menu::separatore(),
-                                               menu::voce(testi::t(L"Altre opzioni (pannello di Windows)", L"More options (Windows panel)"), 2)}, pt, h);
-            // nel frattempo l'elenco puo' essere stato riletto (in ordine di nome): si ritrova la stessa app
-            if (s == 1) {
-                for (size_t k = 0; k < d->appSfondo.size(); k++)
-                    if (d->appSfondo[k].exe == exe) { d->eseguiPannello(Elemento{{}, A_APP, (int)k}); break; }
-            }
-            else if (s == 2) { d->chiudiPannello(); d->pannelloWindows(); }
+            menuAppSfondo(exe, pt, h);   // il menu vero dell'app
+            d->pDirty = true;
             return 0;
         }
         case WM_MOUSEWHEEL:

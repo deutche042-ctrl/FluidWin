@@ -2024,7 +2024,7 @@ private:
             if (mostraAI) { Voce c; c.fissata = true; c.avvio = AVVIO_AI; c.nome = testi::t(L"Monitor AI", L"AI Monitor"); widgets.push_back(std::move(c)); }
             if (mostraLogi) { Voce c; c.fissata = true; c.avvio = AVVIO_LOGI; c.nome = L"Logitech"; widgets.push_back(std::move(c)); }
             for (const auto& w : wplugStato.widgets) {
-                if (!w.abilitato) continue;
+                if (!w.abilitato || !mostraAI) continue;   // widget plugin spenti insieme al monitor AI
                 Voce c; c.fissata = true; c.avvio = AVVIO_WPLUGIN_PREF + w.id; c.nome = w.nome;
                 widgets.push_back(std::move(c));
             }

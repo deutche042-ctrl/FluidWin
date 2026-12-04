@@ -4353,6 +4353,8 @@ static void applicaImpostazioni() {
     gBanner.accendi(v.banner);
     gMenuDestro = v.menuDestro;
     if (gDockOk) { gDock.impostaNotch(v.notch); gDock.impostaOraNelDock(v.oraDock); gDock.impostaLato(v.dockLato); gDock.impostaGiochi(v.dockGiochi); }
+    // l'isola legge le notifiche per la campanella anche con i banner spenti
+    gBanner.notificheIsola(gDockOk && gDock.ilNotch().fisso());
     // angoli di FluidWin (raggio.h): le finestre di vetro aperte cambiano subito, le altre nascono gia' cosi'
     if (raggio::stile() != v.angoli) {
         raggio::stile() = v.angoli;
@@ -5102,7 +5104,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // isola delle notifiche: l'elenco che il notch disegna (campanella e arrivo) e la x/il trascinamento che tolgono
     gDock.ilNotch().elencoNotifiche = [] {
         std::vector<notch::Avviso> v;
-        if (!gBanner.attivo) return v;
         for (const auto& n : gBanner.recentiViste()) {
             notch::Avviso a; a.id = n.id; a.app = n.app; a.titolo = n.titolo; a.testo = n.testo;
             v.push_back(std::move(a));

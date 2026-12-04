@@ -164,9 +164,9 @@ inline void carica() {
     v.dockSchermi = leggiDword(L"DockAltriSchermi", 1);
     v.dockGiochi = leggiDword(L"DockGiochi", 1);
     v.dockAnteprime = leggiDword(L"DockAnteprime", 1);
-    v.dockAI = leggiDword(L"DockAI", 0);
-    v.aiNascondiCLI = leggiDword(L"AINascondiCLI", 0) != 0;
-    v.dockLogi = leggiDword(L"DockLogi", 0);
+    v.dockAI = 0;                 // monitor AI e widget Logitech: disattivati (scelta dell'utente)
+    v.aiNascondiCLI = 0;
+    v.dockLogi = 0;
     v.logiAnimCarica = leggiDword(L"LogiAnimCarica", 1);
     v.logiGlowColore = leggiDword(L"LogiGlowColore", 0) & 0xFFFFFFu;
     v.aggiornamenti = leggiDword(L"Aggiornamenti", 1);
@@ -574,10 +574,6 @@ private:
          L"Accanto al pulsante delle app, apre la raccolta dei giochi", L"Next to the apps button, opens your games library", &Valori::dockGiochi, S_DOCK},
         {L"Anteprime delle finestre", L"Window previews",
          L"Mouse fermo su un'icona: le sue finestre dal vivo", L"Hover an icon: its windows, live", &Valori::dockAnteprime, S_DOCK},
-        {L"Monitor AI", L"AI Monitor",
-         L"Widget nel dock per stato, contesto e avvio rapido degli agenti AI", L"Dock widget for live AI agent status, context usage and quick launch", &Valori::dockAI, S_WIDGET},
-        {L"Logitech", L"Logitech",
-         L"Widget nel dock per batteria e stato dei dispositivi Logitech G HUB", L"Dock widget for Logitech G HUB battery levels and connected gear", &Valori::dockLogi, S_WIDGET},
         {L"Finestre di gelatina", L"Jelly windows",
          L"Le finestre si deformano mentre le trascini", L"Windows wobble while you drag them", &Valori::gelatina, S_ANIMAZIONI},
         {L"Avvia con Windows", L"Start with Windows",
@@ -1948,7 +1944,7 @@ private:
                     y += 60 * d;
                 }
             }
-        } else if (sezione == S_WIDGET) {
+        } else if (sezione == S_WIDGET && valori().dockAI) {   // widget personalizzati: spenti insieme al monitor AI
             const D2D1_RECT_F rh = {L, y, R, y + 92 * d};
             riquadro(rh, false);
             v.testo(testi::t(L"Widget personalizzati", L"Custom widgets"), fVoce, {rh.left + 16 * d, rh.top + 7 * d, rh.right - 16 * d, rh.top + 29 * d}, inkS);
