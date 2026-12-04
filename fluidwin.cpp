@@ -4354,7 +4354,7 @@ static void applicaImpostazioni() {
     gMenuDestro = v.menuDestro;
     if (gDockOk) { gDock.impostaNotch(v.notch); gDock.impostaOraNelDock(v.oraDock); gDock.impostaLato(v.dockLato); gDock.impostaGiochi(v.dockGiochi); }
     // l'isola legge le notifiche per la campanella anche con i banner spenti
-    gBanner.isola(gDockOk && gDock.ilNotch().fisso());
+    gBanner.notificheIsola(gDockOk && gDock.ilNotch().fisso());
     // angoli di FluidWin (raggio.h): le finestre di vetro aperte cambiano subito, le altre nascono gia' cosi'
     if (raggio::stile() != v.angoli) {
         raggio::stile() = v.angoli;

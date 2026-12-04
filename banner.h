@@ -239,7 +239,7 @@ public:
 
     // L'isola delle notifiche (campanella del notch) deve funzionare anche con i banner spenti: stesso lettore e
     // stesso thread, ma senza mostrare niente e senza toccare i banner di Windows
-    void isola(bool si) {
+    void notificheIsola(bool si) {
         if (si == solaIsola) return;
         solaIsola = si;
         if (si) avvioIsola();

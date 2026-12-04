@@ -3386,7 +3386,7 @@ inline auto Motore::elencaAppSfondo() -> std::vector<AppSfondo> {
             const size_t barra = exe.find_last_of(L'\\');
             const std::wstring base = barra == std::wstring::npos ? exe : exe.substr(barra + 1);
             // i gusci di Windows (riquadri delle app dello Store, menu Start, tastiera...) non sono app dell'utente
-            if (base == L"explorer.exe" || base == L"applicationframehost.exe" || base == l"shellexperiencehost.exe" ||
+            if (base == L"explorer.exe" || base == L"applicationframehost.exe" || base == L"shellexperiencehost.exe" ||
                 base == L"startmenuexperiencehost.exe" || base == L"searchhost.exe" || base == L"textinputhost.exe" ||
                 base == L"lockapp.exe" || base == L"runtimebroker.exe" || base == L"sihost.exe" || base == L"dllhost.exe")
                 return TRUE;
