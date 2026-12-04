@@ -220,6 +220,22 @@ inline auto Motore::elencaTutteApp() -> std::vector<AppL> {
             if (SUCCEEDED(it->GetDisplayName(SIGDN_NORMALDISPLAY, &n)) && SUCCEEDED(it->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &par)) &&
                 n && par && n[0] && appUtile(n, par)) {
                 AppL a; a.nome = n; a.avvio = std::wstring(L"shell:AppsFolder\\") + par; a.minuscolo = minuscolo(n);
+                // se la voce e' un collegamento, si tiene anche l'eseguibile vero: alcune app (CurseForge) hanno un
+                // AppUserModelID che Windows fa partire da un host diverso (Overwolf); l'exe diretto evita lo scambio
+                IShellItem2* it2 = nullptr;
+                if (SUCCEEDED(it->QueryInterface(IID_PPV_ARGS(&it2))) && it2) {
+                    IPropertyStore* ps = nullptr;
+                    if (SUCCEEDED(it2->GetPropertyStore(GPS_DEFAULT, IID_PPV_ARGS(&ps))) && ps) {
+                        PROPVARIANT pv; PropVariantInit(&pv);
+                        if (SUCCEEDED(ps->GetValue(PKEY_Link_TargetParsingPath, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal) {
+                            std::wstring exe = pv.pwszVal;
+                            if (exe.size() > 4 && minuscolo(exe.substr(exe.size() - 4)) == L".exe") a.eseguibile = exe;
+                        }
+                        PropVariantClear(&pv);
+                        ps->Release();
+                    }
+                    it2->Release();
+                }
                 nuove.push_back(std::move(a));
             }
             CoTaskMemFree(n); CoTaskMemFree(par); it->Release();
@@ -2591,7 +2607,8 @@ inline auto Motore::avviaApp(int i) -> void {
         lanciaGioco(a);
         return;
     }
-    ShellExecuteW(nullptr, L"open", a.avvio.c_str(), a.argomenti.empty() ? nullptr : a.argomenti.c_str(), a.cartella.empty() ? nullptr : a.cartella.c_str(), SW_SHOWNORMAL);
+    const std::wstring bersaglio = a.eseguibile.empty() ? a.avvio : a.eseguibile;
+    ShellExecuteW(nullptr, L"open", bersaglio.c_str(), a.argomenti.empty() ? nullptr : a.argomenti.c_str(), a.cartella.empty() ? nullptr : a.cartella.c_str(), SW_SHOWNORMAL);
 }
 
 inline auto Motore::rettEnergia() const -> D2D1_RECT_F { return {LW - 64 * dpi, 22 * dpi, LW - 24 * dpi, 62 * dpi}; }

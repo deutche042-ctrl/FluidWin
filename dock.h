@@ -4567,6 +4567,7 @@ private:
     // ---- launcher: tutte le app, con la ricerca (tasto Win o icona "App" del dock) ----
     struct AppL {
         std::wstring nome, avvio, argomenti, minuscolo, iconaFile, cartella;
+        std::wstring eseguibile;   // percorso vero dietro la voce (se e' un collegamento): evita che CurseForge apra Overwolf
         bool manuale = false;
         bool iconaPers = false;
         bool nomePers = false;
