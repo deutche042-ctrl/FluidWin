@@ -19,8 +19,8 @@ BEGIN
             VALUE "FileDescription",  "FluidWin"
             VALUE "FileVersion",      "1.5.0"
             VALUE "InternalName",     "FluidWin"
-            VALUE "LegalCopyright",   "Copyright (c) 2026 Cloudy - licenza MIT"$
-VALUE "OriginalFilename", "FluidWin.exe"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 Clooudy - licenza MIT"
+            VALUE "OriginalFilename", "FluidWin.exe"
             VALUE "ProductName",      "FluidWin"
             VALUE "ProductVersion",   "1.5.0"
         END
