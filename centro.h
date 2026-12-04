@@ -3546,6 +3546,10 @@ inline auto Motore::apriAppSfondo(const AppSfondo& a) -> void {
         PostMessageW(FindWindowW(L"FluidWin.Messaggi", nullptr), WM_APP + 1, 1, WM_LBUTTONUP);
     } else if (a.avvio.empty()) {
         pannelloWindows();
+    } else if (HWND f = finestraDiExe(a.exe)) {
+        // gia' aperta: la si riporta davanti, come l'icona nella barra di Windows (niente seconda istanza)
+        ShowWindowAsync(f, IsIconic(f) ? SW_RESTORE : SW_SHOW);
+        SetForegroundWindow(f);
     } else if (mostraFinestraNascosta(a.exe)) {
         // niente da lanciare: la finestra dell'app c'era ed e' stata mostrata
     } else {
