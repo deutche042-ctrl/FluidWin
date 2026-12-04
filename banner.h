@@ -195,6 +195,9 @@ public:
     // quante notifiche ha ogni app (AppUserModelID minuscolo), a ogni lettura: i numeri sulle icone del dock
     std::function<void(const std::unordered_map<std::wstring, int>&)> conteggi;
     bool attivo = false;
+    // isola delle notifiche nel notch con i banner spenti: si legge lo stesso (per l'elenco della campanella),
+    // ma non si mostra niente e non si prendono in carico i banner di Windows
+    bool solaIsola = false;
     std::function<void(const char*)> registro;   // righe per il registro (diagnosi)
     int statoOra() const { return stato; }
     size_t inCoda() const { return coda.size(); }
@@ -234,6 +237,19 @@ public:
 
     ~Banner() { fermaLettura(); }
 
+    // L'isola delle notifiche (campanella del notch) deve funzionare anche con i banner spenti: stesso lettore e
+    // stesso thread, ma senza mostrare niente e senza toccare i banner di Windows
+    void isola(bool si) {
+        if (si == solaIsola) return;
+        solaIsola = si;
+        if (si) avvioIsola();
+        else if (!attivo) {
+            fermaLettura();
+            if (v.fin) KillTimer(v.fin, 2);
+            recenti.clear();
+        }
+    }
+
     void accendi(bool si) {
         if (si == attivo) return;
         attivo = si;
@@ -256,7 +272,17 @@ public:
                 else snprintf(t, sizeof t, "banner di Windows: %d copie non ripristinate, restano per il prossimo giro", restano);
                 registro(t);
             }
+            if (solaIsola) avvioIsola();   // l'isola continua a leggere per la campanella
         }
+    }
+
+    // lettura per la sola isola: la finestra serve solo per il timer che ritira le liste (resta nascosta)
+    void avvioIsola() {
+        if (attivo) return;   // con i banner accesi il lettore c'e' gia'
+        if (!v.fin && !v.crea(L"FluidWin.Banner", vetro::procedura<Banner>, this, false)) return;
+        primaLettura = true; soglia = 0; tAttivo = 0;
+        avviaLettura();
+        SetTimer(v.fin, 2, 250, nullptr);
     }
 
     bool messaggio(HWND, UINT m, WPARAM w, LPARAM l, LRESULT& r) {
@@ -356,13 +382,13 @@ private:
         }
         // (qui la lettura e' riuscita: FluidWin vede le notifiche, quindi puo' prendere il posto dei banner di Windows)
         // alla prima lettura e poi le app nuove (installate o che notificano per la prima volta) ogni mezzo minuto
-        if (primaLettura || GetTickCount64() - tScansione > 30000) { spegniBannerTutte(); tScansione = GetTickCount64(); }
+        if (attivo && (primaLettura || GetTickCount64() - tScansione > 30000)) { spegniBannerTutte(); tScansione = GetTickCount64(); }
         // sopra un gioco o un video a tutto schermo un banner in primo piano lo fa uscire dal tutto schermo (o lo
         // riduce a icona): li' le notifiche non compaiono, restano nel centro notifiche come fa Windows
         const bool zitto = silenzio && silenzio();
         // Lista parziale (qualche voce illeggibile): le nuove leggibili entrano in coda, ma niente si toglie e i numeri
         // sulle icone restano quelli dell'ultima lista completa (R20261121-123420-S2)
-        if (conteggi && completa) {
+        if (attivo && conteggi && completa) {
             std::unordered_map<std::wstring, int> c;
             for (const auto& n : lista) if (!n.aumid.empty()) { std::wstring k = n.aumid; for (auto& ch : k) ch = (wchar_t)towlower(ch); c[k]++; }
             conteggi(c);
@@ -373,9 +399,9 @@ private:
             const auto& n = *it;
             ora.insert(n.id);
             if (diSistema(n.aumid)) continue;   // le mostra Windows
-            if (spente.insert(n.aumid).second) spegniBannerWindows(n.aumid);   // da qui in poi le notifiche di quest'app le mostra FluidWin
+            if (attivo && spente.insert(n.aumid).second) spegniBannerWindows(n.aumid);   // da qui in poi le notifiche di quest'app le mostra FluidWin
             // alla prima lettura quelle gia' presenti non si mostrano
-            if (!primaLettura && !zitto && !viste.count(n.id) && (soglia == 0 || n.quando >= soglia)) {   // (anche alla stessa data: R20261121-142449)
+            if (attivo && !primaLettura && !zitto && !viste.count(n.id) && (soglia == 0 || n.quando >= soglia)) {   // (anche alla stessa data: R20261121-142449)
                 coda.push_back(n);
                 if (registro) { char t[160]; snprintf(t, sizeof t, "notifica nuova (id %u), stato %d, in coda %zu", n.id, stato, coda.size()); registro(t); }
             }
@@ -386,6 +412,11 @@ private:
             recenti.erase(std::remove_if(recenti.begin(), recenti.end(), [&](const notifiche::Notifica& n) { return !ora.count(n.id); }), recenti.end());
             viste = std::move(ora);
         } else viste.insert(ora.begin(), ora.end());
+        if (!attivo) {   // isola: la campanella mostra le notifiche che Windows ha adesso, dalla piu' recente
+            recenti.clear();
+            for (auto it = lista.rbegin(); it != lista.rend() && recenti.size() < 4; ++it)
+                if (!diSistema(it->aumid)) recenti.push_back(*it);
+        }
         // Dopo una prima lettura parziale le voci saltate comparirebbero poi come nuove: fino a una lista completa vale
         // la soglia di data. Prima si aspettava una lista completa, e con piu' di 500 notifiche (lista sempre tagliata)
         // non partiva piu' nessun banner, e la scansione delle app si ripeteva a ogni lettura (R20261121-140048-S4)
