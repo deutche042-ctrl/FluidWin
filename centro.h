@@ -3501,43 +3501,116 @@ inline HWND finestraDiExe(const std::wstring& exe) {
     return c.trovata;
 }
 
-// Il menu del tasto destro dell'app, lo stesso della sua icona nella barra di Windows: le voci della shell
-// (Apri, Apri con, Proprieta'...) piu' "Chiudi finestra". Niente menu unificato inventato.
-inline void menuAppSfondo(const std::wstring& exe, POINT pt, HWND h) {
-    const HWND fin = finestraDiExe(exe);
-    const UINT ID_APRI = 1, ID_CHIUDI = 2, PRIMO_SHELL = 100;
-    IShellItem* it = nullptr;
-    IContextMenu* cm = nullptr;
-    HMENU m = CreatePopupMenu();
-    IContextMenu2* cm2 = nullptr; IContextMenu3* cm3 = nullptr;
-    if (m && SUCCEEDED(SHCreateItemFromParsingName(exe.c_str(), nullptr, IID_PPV_ARGS(&it)))) {
-        it->BindToHandler(nullptr, BHID_SFUIObject, IID_PPV_ARGS(&cm));
-        it->Release();
+// Il menu del tasto destro dell'app in background: quello della sua icona nella barra di Windows, non un menu
+// inventato ne' quello del file sul desktop — il nome, le sue finestre, i comandi della jump list (come il tasto
+// destro del dock, issue #24) e "Chiudi finestra" con lo stesso comando di sistema (SC_CLOSE) della barra
+void Motore::menuAppSfondo(const AppSfondo& a, POINT pt, HWND prop) {
+    const std::wstring exeM = minuscolo(a.exe);
+    // le finestre dell'app (visibili o ridotte): come sulla barra, una riga per finestra se sono piu' di una
+    std::vector<HWND> fin;
+    {
+        struct C { const std::wstring* exe; std::vector<HWND>* out; };
+        C c{&exeM, &fin};
+        EnumWindows([](HWND h, LPARAM l) -> BOOL {
+            C* c = reinterpret_cast<C*>(l);
+            if (GetWindow(h, GW_OWNER) || GetWindowTextLengthW(h) <= 0) return TRUE;
+            if (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return TRUE;
+            if (!IsWindowVisible(h) && !IsIconic(h)) return TRUE;
+            DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+            if (!pid) return TRUE;
+            HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (!p) return TRUE;
+            wchar_t percorso[MAX_PATH]; DWORD n = MAX_PATH; bool uguale = false;
+            if (QueryFullProcessImageNameW(p, 0, percorso, &n)) uguale = minuscolo(std::wstring(percorso, n)) == *c->exe;
+            CloseHandle(p);
+            if (uguale) c->out->push_back(h);
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&c));
     }
-    std::vector<menu::Voce> voci = {menu::voce(testi::t(L"Apri", L"Open"), ID_APRI), menu::separatore()};
-    if (cm && m && SUCCEEDED(cm->QueryContextMenu(m, 0, PRIMO_SHELL, PRIMO_SHELL + 0x6F00, CMF_NORMAL))) {
-        cm->QueryInterface(IID_PPV_ARGS(&cm2)); cm->QueryInterface(IID_PPV_ARGS(&cm3));
-        for (auto& v : menu::daHmenu(m)) voci.push_back(v);
+    wchar_t t[256] = L"";
+    if (!fin.empty()) GetWindowTextW(fin.front(), t, 256);
+    const std::wstring nome = t[0] ? std::wstring(t) : a.nome;
+    std::vector<menu::Voce> voci = {menu::titolo(nome)};
+    // con piu' finestre, una riga per finestra in ordine di recente attivita' (spuntata quella in primo piano)
+    if (fin.size() > 1) {
+        const HWND fg = GetForegroundWindow();
+        for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
+            auto it = std::find(fin.begin(), fin.end(), h);
+            if (it == fin.end()) continue;
+            wchar_t tt[256] = L""; GetWindowTextW(h, tt, 256);
+            std::wstring s = tt[0] ? std::wstring(tt) : nome;
+            if (s.size() > 60) s = s.substr(0, 59) + L"\u2026";
+            auto x = menu::voce(s, 100 + (UINT)(it - fin.begin()));
+            x.spuntata = h == fg;
+            voci.push_back(x);
+        }
+        voci.push_back(menu::separatore());
     }
-    if (fin) { voci.push_back(menu::separatore()); voci.push_back(menu::voce(testi::t(L"Chiudi finestra", L"Close window"), ID_CHIUDI)); }
-    auto prepara = [&](HMENU s) {
-        if (cm3) { LRESULT r = 0; cm3->HandleMenuMsg2(WM_INITMENUPOPUP, (WPARAM)s, 0, &r); }
-        else if (cm2) cm2->HandleMenuMsg(WM_INITMENUPOPUP, (WPARAM)s, 0);
-    };
-    const UINT cmd = menu::mostra(voci, pt, h, false, prepara);
-    if (cmd == ID_APRI) ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    else if (cmd == ID_CHIUDI && fin) PostMessageW(fin, WM_CLOSE, 0, 0);
-    else if (cmd >= PRIMO_SHELL && cm) {
-        CMINVOKECOMMANDINFOEX ci{}; ci.cbSize = sizeof(ci);
-        ci.fMask = CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE;
-        ci.hwnd = h; ci.lpVerb = MAKEINTRESOURCEA(cmd - PRIMO_SHELL); ci.lpVerbW = MAKEINTRESOURCEW(cmd - PRIMO_SHELL);
-        ci.nShow = SW_SHOWNORMAL; ci.ptInvoke = pt;
-        cm->InvokeCommand((CMINVOKECOMMANDINFO*)&ci);
+    // i comandi dell'app: le stesse categorie e attivita' della jump list lette dal dock per le sue icone
+    std::vector<const jumplist::Comando*> comandi;
+    jumplist::Elenco jl;   // (copia: i pixel delle icone che il menu usa restano validi fino alla fine di menu)
+    {
+        std::vector<std::wstring> ids;
+        if (!fin.empty()) ids.push_back(aumidFinestra(fin.front()));
+        for (const auto& x : this->voci) {   // l'app e' anche nel dock: il suo AppUserModelID e' piu' affidabile
+            if (x.uscente || minuscolo(x.exe) != exeM) continue;
+            ids.push_back(x.aumid);
+            if (x.pacchetto.size() > 17) ids.push_back(x.pacchetto.substr(17));   // dopo "shell:AppsFolder\"
+            break;
+        }
+        if (a.avvio.rfind(L"shell:AppsFolder\\", 0) == 0 && a.avvio.size() > 17) ids.push_back(a.avvio.substr(17));
+        std::vector<std::wstring> altri;
+        for (const auto& x : this->voci) {
+            if (x.uscente || minuscolo(x.exe) == exeM) continue;
+            altri.push_back(x.aumid);
+            if (x.pacchetto.size() > 17) altri.push_back(x.pacchetto.substr(17));
+        }
+        const char* come = "";
+        jl = jumpList.per(ids, a.exe, altri, &come);
+        jumpList.richiedi();   // (il thread ricontrolla, per la prossima volta)
+        for (const auto& c : jl.categorie) {
+            const size_t prima = voci.size();
+            if (c.compiti || !c.nome.empty()) voci.push_back(menu::titolo(c.compiti ? testi::t(L"Attivit\u00e0", L"Tasks") : c.nome));
+            else if (voci.size() > 1 && !voci.back().separatore) voci.push_back(menu::separatore());
+            size_t n = 0;
+            for (const auto& x : c.voci) {
+                if (x.separatore) { if (!voci.back().separatore && !voci.back().titolo) voci.push_back(menu::separatore()); continue; }
+                if (!c.compiti && ++n > 10) break;   // ("Recenti" possono essere lunghe: come Windows, 10)
+                std::wstring tt = x.titolo;
+                if (tt.size() > 60) tt = tt.substr(0, 59) + L"\u2026";
+                auto mv = menu::voce(tt, 1000 + (UINT)comandi.size());
+                if (!x.pixel.empty()) { mv.pixel = x.pixel.data(); mv.latoPixel = jumplist::LATO_ICONA; }
+                comandi.push_back(&x);
+                voci.push_back(mv);
+            }
+            while (voci.size() > prima && (voci.back().separatore || voci.back().titolo)) voci.pop_back();
+        }
+        if (!comandi.empty()) voci.push_back(menu::separatore());
+        if (registro) { char b[120]; snprintf(b, 120, "app in background: %zu comandi dell'app (trovati con %s)", comandi.size(), come); registro(b); }
     }
-    if (cm3) cm3->Release();
-    if (cm2) cm2->Release();
-    if (cm) cm->Release();
-    if (m) DestroyMenu(m);
+    if (!fin.empty()) {
+        if (!voci.back().separatore && !voci.back().titolo) voci.push_back(menu::separatore());
+        voci.push_back(menu::voce(fin.size() > 1 ? testi::t(L"Chiudi tutte le finestre", L"Close all windows")
+                                                 : testi::t(L"Chiudi finestra", L"Close window"), 2));
+    }
+    SetForegroundWindow(prop);   // cosi' la tastiera (Esc, frecce) arriva al menu
+    // processo di ogni finestra prima del menu: mentre resta aperto una puo' chiudersi e il suo HWND passare a
+    // un'altra app, che "Chiudi" non deve toccare (come nel menu del dock, R20261121-001416-S7)
+    std::vector<DWORD> pidPrima;
+    for (HWND h : fin) { DWORD p = 0; GetWindowThreadProcessId(h, &p); pidPrima.push_back(p); }
+    const UINT s = menu::mostra(voci, pt, prop, true);   // il pannello e' in fondo: il menu sale
+    if (s >= 1000 && s - 1000 < (int)comandi.size()) { jumplist::avvia(*comandi[s - 1000]); return; }
+    if (s >= 100 && s - 100 < (int)fin.size() && IsWindow(fin[s - 100])) {
+        ShowWindowAsync(fin[s - 100], IsIconic(fin[s - 100]) ? SW_RESTORE : SW_SHOW);
+        SetForegroundWindow(fin[s - 100]);
+    }
+    else if (s == 2) {
+        for (size_t k = 0; k < fin.size(); k++) {
+            DWORD p = 0;
+            if (!IsWindow(fin[k]) || !GetWindowThreadProcessId(fin[k], &p) || p != pidPrima[k]) continue;
+            PostMessageW(fin[k], WM_SYSCOMMAND, SC_CLOSE, 0);   // come "Chiudi finestra" della barra
+        }
+    }
 }
 
 inline auto Motore::apriAppSfondo(const AppSfondo& a) -> void {
@@ -3905,8 +3978,8 @@ inline LRESULT CALLBACK Motore::procPannello(HWND h, UINT m, WPARAM w, LPARAM l)
             if (e < 0 || d->elementi[e].azione != A_APP) return 0;
             POINT pt{(LONG)x, (LONG)y}; ClientToScreen(h, &pt);
             const int indice = d->elementi[e].indice;
-            const std::wstring exe = indice >= 0 && indice < (int)d->appSfondo.size() ? d->appSfondo[indice].exe : L"";
-            menuAppSfondo(exe, pt, h);   // il menu vero dell'app
+            if (indice < 0 || indice >= (int)d->appSfondo.size()) return 0;
+            d->menuAppSfondo(d->appSfondo[indice], pt, h);   // il menu della barra di Windows per quell'app
             d->pDirty = true;
             return 0;
         }

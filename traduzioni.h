@@ -164,6 +164,7 @@ inline constexpr const wchar_t* RIGHE[][7] = {
     {L"Control Center", L"Centro de control", L"Centre de contrôle", L"Kontrollzentrum", L"Central de controle", L"مركز التحكم", L"Denetim Merkezi"},
     {L"Recycle Bin", L"Papelera", L"Corbeille", L"Papierkorb", L"Lixeira", L"سلة المحذوفات", L"Geri Dönüşüm Kutusu"},
     {L"Close all windows", L"Cerrar todas las ventanas", L"Fermer toutes les fenêtres", L"Alle Fenster schließen", L"Fechar todas as janelas", L"إغلاق كل النوافذ", L"Tüm pencereleri kapat"},
+    {L"Close window", L"Cerrar ventana", L"Fermer la fen\u00eatre", L"Fenster schlie\u00dfen", L"Fechar janela", L"\u0625\u063a\u0644\u0627\u0642 \u0627\u0644\u0646\u0627\u0641\u0630\u0629", L"Pencereyi kapat"},
     {L"ddd, MMM d", L"ddd, d MMM", L"ddd d MMM", L"ddd, d. MMM", L"ddd, d 'de' MMM", L"ddd، d MMM", L"d MMM ddd"},
     {L"dddd, MMMM d, yyyy", L"dddd, d 'de' MMMM 'de' yyyy", L"dddd d MMMM yyyy", L"dddd, d. MMMM yyyy", L"dddd, d 'de' MMMM 'de' yyyy", L"dddd، d MMMM yyyy", L"d MMMM yyyy dddd"},
     {L"dddd, MMMM d", L"dddd, d 'de' MMMM", L"dddd d MMMM", L"dddd, d. MMMM", L"dddd, d 'de' MMMM", L"dddd، d MMMM", L"d MMMM dddd"},

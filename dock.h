@@ -4460,6 +4460,8 @@ private:
 
     void apriAppSfondo(const AppSfondo& a);
 
+    void menuAppSfondo(const AppSfondo& a, POINT pt, HWND proprietario);
+
     void eseguiPannello(const Elemento& e);
 
     int elementoIn(float x, float y) const;
