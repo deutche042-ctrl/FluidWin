@@ -3412,12 +3412,41 @@ inline auto Motore::apriPagina(const wchar_t* uri) -> void { ShellExecuteW(nullp
 // il pannello delle icone nascoste di Windows (fa risalire la barra): resta per i menu delle singole app
 inline auto Motore::pannelloWindows() -> void { tastiWin('B'); SetTimer(icone, TIMER_INVIO, 220, nullptr); }
 
+// App di tray con la finestra nascosta (GHelper e simili): c'e' gia', ma invisibile. Si mostra quella
+// invece di lanciare una seconda istanza, che l'app rifiuterebbe e l'utente resterebbe senza finestra.
+inline bool mostraFinestraNascosta(const std::wstring& exe) {
+    if (exe.empty()) return false;
+    struct C { const std::wstring& exe; bool fatto = false; };
+    C c{exe};
+    EnumWindows([](HWND h, LPARAM l) -> BOOL {
+        C* c = reinterpret_cast<C*>(l);
+        if (GetWindow(h, GW_OWNER) || GetWindowTextLengthW(h) <= 0) return TRUE;
+        if (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return TRUE;
+        if (IsWindowVisible(h) || IsIconic(h)) return TRUE;
+        DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+        if (!pid) return TRUE;
+        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!p) return TRUE;
+        wchar_t percorso[MAX_PATH]; DWORD n = MAX_PATH; bool uguale = false;
+        if (QueryFullProcessImageNameW(p, 0, percorso, &n)) uguale = minuscolo(std::wstring(percorso, n)) == minuscolo(c->exe);
+        CloseHandle(p);
+        if (!uguale) return TRUE;
+        ShowWindowAsync(h, SW_SHOW);
+        SetForegroundWindow(h);
+        c->fatto = true;
+        return FALSE;
+    }, reinterpret_cast<LPARAM>(&c));
+    return c.fatto;
+}
+
 inline auto Motore::apriAppSfondo(const AppSfondo& a) -> void {
     if (a.avvio == L"*fluidwin") {   // FluidWin stesso: il suo menu (pausa, esci)
         nascondiPannello();   // il menu blocca il disegno finche' resta aperto: niente dissolvenza a meta'
         PostMessageW(FindWindowW(L"FluidWin.Messaggi", nullptr), WM_APP + 1, 1, WM_LBUTTONUP);
     } else if (a.avvio.empty()) {
         pannelloWindows();
+    } else if (mostraFinestraNascosta(a.exe)) {
+        // niente da lanciare: la finestra dell'app c'era ed e' stata mostrata
     } else {
         const std::wstring dir = a.avvio.find(L'\\') != std::wstring::npos && a.avvio.rfind(L"shell:", 0) != 0
                                  ? a.avvio.substr(0, a.avvio.find_last_of(L'\\')) : L"";
