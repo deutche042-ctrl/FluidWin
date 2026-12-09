@@ -3334,7 +3334,7 @@ inline auto Motore::elencaAppSfondo() -> std::vector<AppSfondo> {
             else if (exe.find(L"securityhealthsystray") != std::wstring::npos) a.avvio = L"windowsdefender:";
             else if (exe.rfind(dirWin, 0) == 0) a.avvio = L"";                    // componenti di Windows: pannello nativo
             else if (exe.find(L"\\windowsapps\\") != std::wstring::npos) a.avvio = avvioPacchetto(exe);
-            else a.avvio = exe;
+            else a.avvio = percorsoVero(exe);   // (le maiuscole vere: G-Helper le confronta, #39; qui siamo nel thread)
             nuove.push_back(std::move(a));
         }
         RegCloseKey(k);
@@ -3598,9 +3598,10 @@ void Motore::menuAppSfondo(const AppSfondo& a, POINT pt, HWND prop) {
     // un'altra app, che "Chiudi" non deve toccare (come nel menu del dock, R20261121-001416-S7)
     std::vector<DWORD> pidPrima;
     for (HWND h : fin) { DWORD p = 0; GetWindowThreadProcessId(h, &p); pidPrima.push_back(p); }
-    const UINT s = menu::mostra(voci, pt, prop, true);   // il pannello e' in fondo: il menu sale
-    if (s >= 1000 && s - 1000 < (int)comandi.size()) { jumplist::avvia(*comandi[s - 1000]); return; }
-    if (s >= 100 && s - 100 < (int)fin.size() && IsWindow(fin[s - 100])) {
+    // menu vero di Windows (TrackPopupMenuEx), non il menu disegnato da FluidWin: stesse voci e stessi comandi
+    const UINT s = menu::mostraNativo(voci, pt, prop, true);   // il pannello e' in fondo: il menu sale
+    if (s >= 1000 && (size_t)(s - 1000) < comandi.size()) { jumplist::avvia(*comandi[s - 1000]); return; }
+    if (s >= 100 && (size_t)(s - 100) < fin.size() && IsWindow(fin[s - 100])) {
         ShowWindowAsync(fin[s - 100], IsIconic(fin[s - 100]) ? SW_RESTORE : SW_SHOW);
         SetForegroundWindow(fin[s - 100]);
     }
@@ -3626,8 +3627,7 @@ inline auto Motore::apriAppSfondo(const AppSfondo& a) -> void {
     } else if (mostraFinestraNascosta(a.exe)) {
         // niente da lanciare: la finestra dell'app c'era ed e' stata mostrata
     } else {
-        const std::wstring dir = a.avvio.find(L'\\') != std::wstring::npos && a.avvio.rfind(L"shell:", 0) != 0
-                                 ? a.avvio.substr(0, a.avvio.find_last_of(L'\\')) : L"";
+        const std::wstring dir = cartellaDi(a.avvio);
         ShellExecuteW(nullptr, L"open", a.avvio.c_str(), nullptr, dir.empty() ? nullptr : dir.c_str(), SW_SHOWNORMAL);
     }
 }
@@ -4072,6 +4072,12 @@ inline auto Motore::elencoApp() -> std::vector<std::pair<std::wstring, std::wstr
     std::vector<std::pair<std::wstring, std::wstring>> r;
     for (const auto& a : tutteApp) r.push_back({a.nome, a.avvio});
     return r;
+}
+
+inline auto Motore::iconaPerComando(const std::wstring& avvio) const -> std::wstring {
+    for (const auto& a : tutteApp) if (a.avvio == avvio) return sorgenteIconaL(a);
+    for (const auto& a : tuttiGiochi) if (a.avvio == avvio) return sorgenteIconaL(a);
+    return avvio;
 }
 
 // l'icona del centro di controllo a riposo, in coordinate della finestra del dock (non si muove con l'ingrandimento:

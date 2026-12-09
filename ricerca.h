@@ -97,6 +97,7 @@ private:
 class Ricerca {
 public:
     std::function<std::vector<std::pair<std::wstring, std::wstring>>()> elencoApp;   // nome, comando d'avvio
+    std::function<std::wstring(const std::wstring&)> iconaPer;                      // comando -> sorgente icona
     std::function<void()> apriImpostazioni;                                          // impostazioni di FluidWin
     std::function<bool()> conOnda;                                                   // onda di luce accesa nelle impostazioni
     void (*registro)(const char*) = nullptr;
@@ -123,6 +124,7 @@ public:
         }
         app = elencoApp ? elencoApp() : std::vector<std::pair<std::wstring, std::wstring>>{};
         testo.clear(); risultati.clear(); file.clear(); sel = 0; sopra = -1; selUtente = false; saltaBasso = false;
+        posCursore = ancoraSelezione = 0; trascinaTesto = false;
         // (il mouse di adesso: un primo WM_MOUSEMOVE della finestra che cresce sotto il puntatore fermo non e' una
         // scelta, R20261121-124830 su S1 del giro 2)
         { POINT pm{}; GetCursorPos(&pm); ultimoMouse = (DWORD)MAKELONG((short)pm.x, (short)pm.y); }
@@ -192,24 +194,45 @@ public:
                 return true;
             }
             case WM_CHAR: {
-                // Tetto di 512 come l'incolla, ma un carattere fuori dal piano base (due unita') entra intero o non entra:
-                // controllato sulla singola unita' lasciava mezza emoji nella query (R20261121-124830-S1)
                 if (w < 32 || w == 127 || (GetKeyState(VK_CONTROL) & 0x8000)) return true;
                 const wchar_t c = (wchar_t)w;
-                if (IS_HIGH_SURROGATE(c)) { saltaBasso = testo.size() + 2 > 512; if (!saltaBasso) testo += c; return true; }
+                if (IS_HIGH_SURROGATE(c)) {
+                    if (haSelezione()) eliminaSelezione();
+                    saltaBasso = testo.size() + 2 > 512;
+                    if (!saltaBasso) {
+                        testo.insert(posCursore, 1, c);
+                        ++posCursore; ancoraSelezione = posCursore;
+                    }
+                    return true;
+                }
                 if (IS_LOW_SURROGATE(c)) {
-                    const bool ok = !saltaBasso && !testo.empty() && IS_HIGH_SURROGATE(testo.back());
+                    const bool ok = !saltaBasso && posCursore > 0 && IS_HIGH_SURROGATE(testo[posCursore - 1]);
                     saltaBasso = false;
-                    if (ok) { testo += c; cambiato(); }
+                    if (ok) {
+                        testo.insert(posCursore, 1, c);
+                        ++posCursore; ancoraSelezione = posCursore;
+                        cambiato();
+                    }
                     return true;
                 }
                 saltaBasso = false;
-                if (!testo.empty() && IS_HIGH_SURROGATE(testo.back())) testo.pop_back();   // (meta' rimasta sola)
-                if (testo.size() < 512) { testo += c; cambiato(); }
+                if (posCursore > 0 && IS_HIGH_SURROGATE(testo[posCursore - 1])) {
+                    testo.erase(posCursore - 1, 1); --posCursore; ancoraSelezione = posCursore;   // (meta' rimasta sola)
+                }
+                inserisci(std::wstring(1, c));
                 return true;
             }
+            case WM_COPY: copiaSelezione(false); return true;
+            case WM_CUT: copiaSelezione(true); return true;
+            case WM_PASTE: incolla(); return true;
+            case WM_CLEAR: if (haSelezione()) { eliminaSelezione(); cambiato(); } return true;
             case WM_KEYDOWN: tasto(w); return true;
             case WM_MOUSEMOVE: {
+                if (trascinaTesto && (w & MK_LBUTTON)) {
+                    posCursore = posizioneDaX((float)GET_X_LPARAM(l));
+                    disegna();
+                    return true;
+                }
                 const int s = rigaIn(GET_X_LPARAM(l), GET_Y_LPARAM(l));
                 // (scelta dell'utente solo se il mouse si e' mosso davvero: la finestra che cresce sotto il mouse fermo
                 // manda anche lei WM_MOUSEMOVE)
@@ -219,7 +242,28 @@ public:
                 if (s != sopra) { sopra = s; if (s >= 0) { sel = s; if (mosso) selUtente = true; } disegna(); }
                 return true;
             }
-            case WM_LBUTTONUP: { const int s = rigaIn(GET_X_LPARAM(l), GET_Y_LPARAM(l)); if (s >= 0) esegui(s); return true; }
+            case WM_LBUTTONDOWN: {
+                const int mx = GET_X_LPARAM(l), my = GET_Y_LPARAM(l);
+                if (my >= 0 && my < (int)(ALTO_BARRA * v.dpi) && mx >= (int)(54 * v.dpi) && mx < v.W - (int)(24 * v.dpi)) {
+                    SetFocus(hw);
+                    posCursore = posizioneDaX((float)mx);
+                    ancoraSelezione = posCursore;
+                    trascinaTesto = true;
+                    SetCapture(hw);
+                    cursore = true;
+                    disegna();
+                    return true;
+                }
+                return true;
+            }
+            case WM_LBUTTONUP: {
+                if (trascinaTesto) {
+                    trascinaTesto = false;
+                    ReleaseCapture();
+                    return true;
+                }
+                const int s = rigaIn(GET_X_LPARAM(l), GET_Y_LPARAM(l)); if (s >= 0) esegui(s); return true;
+            }
             case WM_ACTIVATE:
                 if (LOWORD(w) == WA_INACTIVE && apertaOra) {
                     // Appena aperta, il primo piano preso agganciandosi all'app di prima a volte torna a lei subito
@@ -254,9 +298,11 @@ private:
     std::vector<std::pair<std::wstring, std::wstring>> app;
     std::vector<Risultato> risultati, file;
     int sel = 0, sopra = -1, larg = 0, x = 0, y = 0;
+    size_t posCursore = 0, ancoraSelezione = 0;
     DWORD ultimoMouse = 0;
     bool saltaBasso = false;   // WM_CHAR: la prima meta' di un carattere non entrata, si scarta anche la seconda
     bool selUtente = false;   // sel scelta con frecce o mouse (non la prima riga data da sola: vedi componi)
+    bool trascinaTesto = false;   // selezione del testo con il mouse nella barra
     bool apertaOra = false, cursore = true;
     HWND primaDi = nullptr;
     onda::Onda onda;
@@ -333,37 +379,199 @@ private:
         v.posiziona(x + (larg - w) / 2, y + (int)std::lround(spostaY), w, h, HWND_TOPMOST);
     }
 
-    void tasto(WPARAM k) {
-        const bool ctrl = GetKeyState(VK_CONTROL) & 0x8000;
-        if (k == VK_ESCAPE) { if (testo.empty()) chiudi(); else { testo.clear(); cambiato(); } }
-        else if (k == VK_BACK && !testo.empty()) {
-            if (ctrl) { while (!testo.empty() && testo.back() == L' ') testo.pop_back(); while (!testo.empty() && testo.back() != L' ') testo.pop_back(); }
-            else { testo.pop_back(); if (!testo.empty() && IS_HIGH_SURROGATE(testo.back())) testo.pop_back(); }   // (l'emoji intera)
-            cambiato();
+    size_t inizioSelezione() const { return std::min(posCursore, ancoraSelezione); }
+    size_t fineSelezione() const { return std::max(posCursore, ancoraSelezione); }
+    bool haSelezione() const { return posCursore != ancoraSelezione; }
+
+    IDWriteTextLayout* layoutTesto() const {
+        if (!v.fdw || !fTesto) return nullptr;
+        IDWriteTextLayout* l = nullptr;
+        const float largezza = std::max(1.0f, v.W - 78 * v.dpi);
+        if (FAILED(v.fdw->CreateTextLayout(testo.c_str(), (UINT32)testo.size(), fTesto, largezza,
+                                           ALTO_BARRA * v.dpi, &l))) return nullptr;
+        return l;
+    }
+
+    size_t unitaPrima(size_t p) const {
+        if (p == 0) return 0;
+        --p;
+        if (p > 0 && IS_LOW_SURROGATE(testo[p]) && IS_HIGH_SURROGATE(testo[p - 1])) --p;
+        return p;
+    }
+    size_t unitaDopo(size_t p) const {
+        if (p >= testo.size()) return testo.size();
+        ++p;
+        if (p < testo.size() && IS_LOW_SURROGATE(testo[p]) && IS_HIGH_SURROGATE(testo[p - 1])) ++p;
+        return p;
+    }
+    size_t inizioParola(size_t p) const {
+        while (p > 0 && iswspace(testo[p - 1])) p = unitaPrima(p);
+        while (p > 0 && !iswspace(testo[p - 1])) p = unitaPrima(p);
+        return p;
+    }
+    size_t fineParola(size_t p) const {
+        while (p < testo.size() && iswspace(testo[p])) p = unitaDopo(p);
+        while (p < testo.size() && !iswspace(testo[p])) p = unitaDopo(p);
+        return p;
+    }
+
+    bool eliminaSelezione() {
+        if (!haSelezione()) return false;
+        const size_t a = inizioSelezione(), b = fineSelezione();
+        testo.erase(a, b - a);
+        posCursore = ancoraSelezione = a;
+        cursore = true;
+        return true;
+    }
+
+    void inserisci(const std::wstring& s) {
+        const bool sostituito = eliminaSelezione();
+        std::wstring add;
+        for (size_t i = 0; i < s.size();) {
+            if (s[i] < 32) { ++i; continue; }
+            if (IS_HIGH_SURROGATE(s[i])) {
+                if (i + 1 >= s.size() || !IS_LOW_SURROGATE(s[i + 1])) { ++i; continue; }
+                if (add.size() + 2 <= 512 - testo.size()) { add += s[i]; add += s[i + 1]; }
+                i += 2;
+            } else if (!IS_LOW_SURROGATE(s[i])) {
+                if (add.size() + 1 <= 512 - testo.size()) add += s[i];
+                ++i;
+            } else ++i;
         }
-        else if (k == VK_DOWN && !risultati.empty()) { sel = (sel + 1) % (int)risultati.size(); selUtente = true; disegna(); }
+        if (add.empty()) {
+            if (sostituito) cambiato();
+            return;
+        }
+        testo.insert(posCursore, add);
+        posCursore += add.size();
+        ancoraSelezione = posCursore;
+        cambiato();
+    }
+
+    bool copiaSelezione(bool taglia) {
+        if (!haSelezione()) return false;
+        const std::wstring s = testo.substr(inizioSelezione(), fineSelezione() - inizioSelezione());
+        if (s.empty() || !OpenClipboard(v.fin)) return false;
+        EmptyClipboard();
+        HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (s.size() + 1) * sizeof(wchar_t));
+        if (!h) { CloseClipboard(); return false; }
+        if (wchar_t* p = (wchar_t*)GlobalLock(h)) {
+            std::copy(s.begin(), s.end(), p);
+            p[s.size()] = 0;
+            GlobalUnlock(h);
+        } else { GlobalFree(h); CloseClipboard(); return false; }
+        if (!SetClipboardData(CF_UNICODETEXT, h)) { GlobalFree(h); CloseClipboard(); return false; }
+        CloseClipboard();
+        if (taglia && eliminaSelezione()) cambiato();
+        return true;
+    }
+
+    bool incolla() {
+        if (!OpenClipboard(v.fin)) return false;
+        std::wstring s;
+        if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) if (const wchar_t* p = (const wchar_t*)GlobalLock(h)) {
+            const size_t n = std::min<size_t>(GlobalSize(h) / sizeof(wchar_t), 4096);
+            for (size_t i = 0; i < n && p[i] && s.size() < 512;) {
+                if (p[i] < 32) { ++i; continue; }
+                if (IS_HIGH_SURROGATE(p[i])) {
+                    if (i + 1 >= n || !IS_LOW_SURROGATE(p[i + 1])) break;
+                    if (s.size() + 2 <= 512) { s += p[i]; s += p[i + 1]; }
+                    i += 2;
+                } else if (!IS_LOW_SURROGATE(p[i])) { s += p[i++]; }
+                else ++i;
+            }
+            GlobalUnlock(h);
+        }
+        CloseClipboard();
+        if (s.empty()) return false;
+        inserisci(s);
+        return true;
+    }
+
+    size_t posizioneDaX(float x) {
+        if (!fTesto) return testo.size();
+        const float d = v.dpi;
+        const float rel = std::max(0.0f, x - 54 * d);
+        if (IDWriteTextLayout* l = layoutTesto()) {
+            BOOL trailing = FALSE, inside = FALSE;
+            DWRITE_HIT_TEST_METRICS m{};
+            if (SUCCEEDED(l->HitTestPoint(rel, ALTO_BARRA * d / 2, &trailing, &inside, &m))) {
+                size_t p = (size_t)m.textPosition + (trailing ? m.length : 0);
+                l->Release();
+                if (p > testo.size()) p = testo.size();
+                if (p > 0 && p < testo.size() && IS_LOW_SURROGATE(testo[p]) && IS_HIGH_SURROGATE(testo[p - 1])) --p;
+                return p;
+            }
+            l->Release();
+        }
+        size_t migliore = 0;
+        float distanza = 1e30f;
+        for (size_t i = 0;; i = unitaDopo(i)) {
+            const float w = v.larghezza(testo.substr(0, i), fTesto);
+            const float q = std::fabs(w - rel);
+            if (q < distanza) { distanza = q; migliore = i; }
+            if (i >= testo.size()) break;
+        }
+        if (migliore > 0 && migliore < testo.size() && IS_LOW_SURROGATE(testo[migliore]) && IS_HIGH_SURROGATE(testo[migliore - 1])) --migliore;
+        return migliore;
+    }
+
+    float xDaPosizione(size_t p) {
+        if (IDWriteTextLayout* l = layoutTesto()) {
+            FLOAT x = 0, y = 0;
+            DWRITE_HIT_TEST_METRICS m{};
+            if (SUCCEEDED(l->HitTestTextPosition((UINT32)std::min(p, testo.size()), FALSE, &x, &y, &m))) {
+                l->Release(); return x;
+            }
+            l->Release();
+        }
+        return testo.empty() ? 0.0f : v.larghezza(testo.substr(0, std::min(p, testo.size())), fTesto);
+    }
+
+    void tasto(WPARAM k) {
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        if (k == VK_ESCAPE) {
+            if (haSelezione()) { ancoraSelezione = posCursore; cursore = true; disegna(); }
+            else if (testo.empty()) chiudi();
+            else { testo.clear(); posCursore = ancoraSelezione = 0; cambiato(); }
+            return;
+        }
+        if (ctrl && k == 'A') {
+            posCursore = testo.size(); ancoraSelezione = 0; cursore = true; disegna(); return;
+        }
+        if ((ctrl && k == 'C') || (ctrl && k == VK_INSERT)) { copiaSelezione(false); return; }
+        if ((ctrl && k == 'X') || (shift && k == VK_DELETE)) { copiaSelezione(true); return; }
+        if ((ctrl && k == 'V') || (shift && k == VK_INSERT)) { incolla(); return; }
+        if (k == VK_LEFT || k == VK_RIGHT || k == VK_HOME || k == VK_END) {
+            if (haSelezione() && !shift && (k == VK_LEFT || k == VK_RIGHT)) {
+                posCursore = k == VK_LEFT || k == VK_HOME ? inizioSelezione() : fineSelezione();
+                ancoraSelezione = posCursore;
+            } else {
+                size_t p = posCursore;
+                if (k == VK_LEFT) p = ctrl ? inizioParola(p) : unitaPrima(p);
+                else if (k == VK_RIGHT) p = ctrl ? fineParola(p) : unitaDopo(p);
+                else if (k == VK_HOME) p = 0;
+                else p = testo.size();
+                posCursore = p;
+                if (!shift) ancoraSelezione = p;
+            }
+            cursore = true; disegna(); return;
+        }
+        if (k == VK_BACK || k == VK_DELETE) {
+            if (haSelezione()) { eliminaSelezione(); cambiato(); return; }
+            if (k == VK_BACK) {
+                const size_t p = ctrl ? inizioParola(posCursore) : unitaPrima(posCursore);
+                if (p < posCursore) { testo.erase(p, posCursore - p); posCursore = ancoraSelezione = p; cambiato(); }
+            } else {
+                const size_t p = ctrl ? fineParola(posCursore) : unitaDopo(posCursore);
+                if (p > posCursore) { testo.erase(posCursore, p - posCursore); ancoraSelezione = posCursore; cambiato(); }
+            }
+            return;
+        }
+        if (k == VK_DOWN && !risultati.empty()) { sel = (sel + 1) % (int)risultati.size(); selUtente = true; disegna(); }
         else if (k == VK_UP && !risultati.empty()) { sel = (sel - 1 + (int)risultati.size()) % (int)risultati.size(); selUtente = true; disegna(); }
         else if (k == VK_RETURN) esegui(sel);
-        else if (ctrl && k == 'V' && OpenClipboard(v.fin)) {
-            const size_t primaIncolla = testo.size();
-            // dentro il blocco e al massimo 512 caratteri in tutto: un incolla enorme fermava l'interfaccia (S11)
-            if (HANDLE hd = GetClipboardData(CF_UNICODETEXT)) if (const wchar_t* p = (const wchar_t*)GlobalLock(hd)) {
-                // Si esaminano al massimo 4096 unita' (un blocco di soli a capo non fa crescere il testo, e prima si
-                // percorreva tutto). Una coppia surrogata entra intera o non entra: tagliata a 512 restava a meta'
-                // (R20261121-120822-S4 e conferma di S11)
-                const size_t n = std::min<size_t>(GlobalSize(hd) / sizeof(wchar_t), 4096);
-                for (size_t i = 0; i < n && p[i] && testo.size() < 512; i++) {
-                    if (p[i] < 32) continue;
-                    if (IS_HIGH_SURROGATE(p[i])) {
-                        if (i + 1 >= n || !IS_LOW_SURROGATE(p[i + 1]) || testo.size() + 2 > 512) break;
-                        testo += p[i]; testo += p[++i];
-                    } else if (!IS_LOW_SURROGATE(p[i])) testo += p[i];
-                }
-                GlobalUnlock(hd);
-            }
-            // (cambiato solo se e' entrato qualcosa: un incolla di un'immagine azzerava la riga scelta, R20261121-124830-S3)
-            CloseClipboard(); if (testo.size() != primaIncolla) cambiato();
-        }
     }
 
     void cambiato() {
@@ -415,7 +623,8 @@ private:
             std::stable_sort(trovate.begin(), trovate.end(), [](auto& a, auto& b) { return a.first > b.first; });
             for (size_t i = 0; i < trovate.size() && i < 5; i++) {
                 const auto& a = app[trovate[i].second];
-                risultati.push_back({T_APP, a.first, testi::t(L"App", L"App"), a.second, a.second});
+                const std::wstring sorgente = iconaPer ? iconaPer(a.second) : a.second;
+                risultati.push_back({T_APP, a.first, testi::t(L"App", L"App"), a.second, sorgente});
             }
             int n = 0;
             for (const auto& s : pagine()) {
@@ -540,10 +749,39 @@ private:
         v.rt->DrawEllipse({{lx - 1.5f * d, ly - 1.5f * d}, 7.5f * d, 7.5f * d}, v.pen, 2.0f * d);
         v.rt->DrawLine({lx + 4 * d, ly + 4 * d}, {lx + 9 * d, ly + 9 * d}, v.pen, 2.2f * d);
         const D2D1_RECT_F rt = {54 * d, 0, W - 24 * d, ALTO_BARRA * d};
+        if (haSelezione()) {
+            const size_t a = inizioSelezione(), b = fineSelezione();
+            bool disegnata = false;
+            if (IDWriteTextLayout* l = layoutTesto()) {
+                UINT32 quante = 0;
+                l->HitTestTextRange((UINT32)a, (UINT32)(b - a), 0, 0, nullptr, 0, &quante);
+                if (quante) {
+                    std::vector<DWRITE_HIT_TEST_METRICS> m(quante);
+                    UINT32 lette = 0;
+                    if (SUCCEEDED(l->HitTestTextRange((UINT32)a, (UINT32)(b - a), 0, 0, m.data(), quante, &lette))) {
+                        v.pen->SetColor(D2D1::ColorF(0.18f, 0.48f, 0.92f, 0.42f));
+                        for (UINT32 i = 0; i < lette; i++) {
+                            const float x = rt.left + m[i].left;
+                            v.rt->FillRectangle({x, m[i].top, x + m[i].width, m[i].top + m[i].height}, v.pen);
+                        }
+                        disegnata = true;
+                    }
+                }
+                l->Release();
+            }
+            if (!disegnata) {
+                const float xa = rt.left + std::min(rt.right - rt.left, xDaPosizione(a));
+                const float xb = rt.left + std::min(rt.right - rt.left, xDaPosizione(b));
+                if (xb > xa) {
+                    v.pen->SetColor(D2D1::ColorF(0.18f, 0.48f, 0.92f, 0.42f));
+                    v.rt->FillRectangle({xa, ly - 14 * d, xb, ly + 14 * d}, v.pen);
+                }
+            }
+        }
         if (testo.empty()) v.testo(testi::t(L"Cerca app, file, impostazioni…", L"Search apps, files, settings…"), fTesto, rt, tenue);
         else v.testo(testo, fTesto, rt, ink);
         if (cursore) {
-            const float cx = rt.left + (testo.empty() ? 0 : std::min(rt.right - rt.left, v.larghezza(testo, fTesto))) + 1.5f * d;
+            const float cx = rt.left + std::min(rt.right - rt.left, xDaPosizione(posCursore)) + 1.5f * d;
             v.pen->SetColor(D2D1::ColorF(0.25f, 0.6f, 1.0f, 1));
             v.rt->FillRectangle({cx, ly - 13 * d, cx + 2 * d, ly + 13 * d}, v.pen);
         }
@@ -680,7 +918,42 @@ private:
         HBITMAP hb = nullptr;
         const HRESULT hr = fab->GetImage({lato, lato}, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hb);
         fab->Release();
-        if (FAILED(hr) || !hb) return false;
+        if (FAILED(hr) || !hb) {
+            // alcuni comandi (URI di Steam/Epic, AppUserModelID non risolvibili) non hanno un'immagine shell:
+            // quando il chiamante conosce l'exe vero arriva qui il percorso normale, quindi tentiamo l'icona Win32.
+            SHFILEINFOW fi{};
+            HICON icon = SHGetFileInfoW(percorso.c_str(), 0, &fi, sizeof(fi), SHGFI_ICON | SHGFI_LARGEICON) ? fi.hIcon : nullptr;
+            if (!icon) return false;
+            HDC scr = GetDC(nullptr), mem = CreateCompatibleDC(scr);
+            BITMAPINFO bi{};
+            bi.bmiHeader = {sizeof(BITMAPINFOHEADER), 64, -64, 1, 32, BI_RGB};
+            void* bits = nullptr;
+            HBITMAP dib = CreateDIBSection(scr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+            if (dib && mem && bits) {
+                HGDIOBJ vecchio = SelectObject(mem, dib);
+                DrawIconEx(mem, 0, 0, icon, 64, 64, 0, nullptr, DI_NORMAL);
+                GdiFlush();
+                w = h = 64;
+                px.assign((const UINT*)bits, (const UINT*)bits + (size_t)w * h);
+                SelectObject(mem, vecchio);
+                DeleteObject(dib);
+                DeleteDC(mem);
+                ReleaseDC(nullptr, scr);
+                DestroyIcon(icon);
+                bool alfa = false;
+                for (UINT p : px) if (p >> 24) { alfa = true; break; }
+                for (UINT& p : px) {
+                    const UINT a = alfa ? (p >> 24) : 255;
+                    p = (a << 24) | ((((p >> 16) & 255) * a / 255) << 16) | ((((p >> 8) & 255) * a / 255) << 8) | ((p & 255) * a / 255);
+                }
+                return true;
+            }
+            if (dib) DeleteObject(dib);
+            if (mem) DeleteDC(mem);
+            ReleaseDC(nullptr, scr);
+            DestroyIcon(icon);
+            return false;
+        }
         BITMAP bm{}; GetObject(hb, sizeof(bm), &bm);
         w = bm.bmWidth; h = bm.bmHeight;
         px.assign((size_t)w * h, 0);

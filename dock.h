@@ -31,6 +31,7 @@
 #include "vetro_dock.h"
 #include "superficie_dock.h"
 #include "gpu.h"
+#include "prestazioni.h"
 #include "pool.h"
 #include "altrui.h"
 #include "widget.h"
@@ -98,8 +99,11 @@ static void togliAppbarRimasta() {
     // solo se quell'HWND non c'e' piu' o e' ancora il dock: un numero riusato da un'altra finestra (magari la barra di
     // un altro programma) non va toccato
     wchar_t c[64] = L"";
-    if (!IsWindow(ab.hWnd) || (GetClassNameW(ab.hWnd, c, 64) && !wcscmp(c, L"FluidWin.DockIcone"))) SHAppBarMessage(ABM_REMOVE, &ab);
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, CHIAVE_APPBAR, L"Appbar");
+    const bool sparito = !IsWindow(ab.hWnd);
+    const bool nostro = !sparito && GetClassNameW(ab.hWnd, c, 64) && !wcscmp(c, L"FluidWin.DockIcone");
+    const bool rimosso = (sparito || nostro) && SHAppBarMessage(ABM_REMOVE, &ab) != FALSE;
+    if (rimosso || sparito)
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, CHIAVE_APPBAR, L"Appbar");
 }
 static const UINT_PTR TIMER_INVIO = 7;   // "icone nascoste": Invio poco dopo Win+B
 static const UINT_PTR TIMER_BORDO = 8;   // dock nascosto: controlla se il mouse arriva sul bordo in basso
@@ -163,6 +167,47 @@ struct Voce {
 };
 
 static std::wstring minuscolo(std::wstring s) { for (auto& c : s) c = (wchar_t)towlower(c); return s; }
+
+// Il percorso con le maiuscole che ha sul disco (un FindFirstFileW per ogni parte, senza seguire i collegamenti come
+// farebbe GetFinalPathNameByHandle). Serve per le app aperte da FluidWin: G-Helper (#39) mostra la sua finestra
+// all'avvio solo se la cartella di lavoro e' uguale a quella del suo exe, maiuscole comprese, e i percorsi del dock e
+// di "In background" sono in minuscolo. Solo dischi locali: su un'unita' di rete FindFirstFileW puo' aspettare secondi.
+// Tutto o niente: una parte che non si trova (o con caratteri jolly) restituisce il percorso com'era, e cosi' un
+// risultato che arriverebbe a MAX_PATH (un nome 8.3 si allunga nel suo nome vero: prima di questo controllo poteva
+// diventare una cartella di lavoro inutilizzabile, R20261128-173928-S2). Davanti a un collegamento simbolico o una
+// giunzione ci si ferma e il resto resta com'era: dietro puo' esserci una condivisione di rete (R20261128-173928-S1)
+static std::wstring percorsoVero(const std::wstring& p) {
+    if (p.size() < 4 || p.size() >= MAX_PATH || p[1] != L':' || p[2] != L'\\' || p.find_first_of(L"*?") != std::wstring::npos) return p;
+    const wchar_t radice[4] = {(wchar_t)towupper(p[0]), L':', L'\\', 0};
+    const UINT tipo = GetDriveTypeW(radice);
+    if (tipo != DRIVE_FIXED && tipo != DRIVE_REMOVABLE && tipo != DRIVE_RAMDISK) return p;
+    std::wstring r(radice, 2);
+    for (size_t i = 3; i < p.size();) {
+        size_t j = p.find(L'\\', i);
+        if (j == std::wstring::npos) j = p.size();
+        const std::wstring parte = p.substr(i, j - i);
+        std::wstring cerca = r; cerca += L'\\'; cerca += parte;
+        WIN32_FIND_DATAW fd;
+        HANDLE h = parte.empty() || parte == L"." || parte == L".." ? INVALID_HANDLE_VALUE : FindFirstFileW(cerca.c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) return p;
+        FindClose(h);
+        r += L'\\'; r += fd.cFileName;
+        if (r.size() >= MAX_PATH) return p;
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && j < p.size()) {
+            r += p.substr(j);
+            return r.size() < MAX_PATH ? r : p;
+        }
+        i = j + 1;
+    }
+    return r;
+}
+
+// la cartella di un file ("C:\x.exe" -> "C:\", non "C:", che per Windows e' la cartella corrente di quel disco)
+static std::wstring cartellaDi(const std::wstring& file) {
+    const size_t k = file.find_last_of(L'\\');
+    if (k == std::wstring::npos || file.rfind(L"shell:", 0) == 0) return L"";
+    return file.substr(0, k == 2 && file[1] == L':' ? 3 : k);
+}
 
 // Collegamento di Squirrel: prima = "<cartella>\app-", dopo = "\x.exe". Due forme:
 //  - "<cartella>\update.exe" con argomenti "--processStart X.exe" (installazioni piu' vecchie);
@@ -540,6 +585,7 @@ public:
         if (mostraAI) aiMon.avvia(icone, WM_AI_AGGIORNATO);
         if (mostraLogi) logiMon.avvia(icone, WM_LOGI_AGGIORNATO);
         wplugMon.avvia(icone, WM_WPLUGIN_AGGIORNATO);
+        if (!prestazioni.avvia()) scrivi("prestazioni: thread di misura non partito");
         return true;
     }
 
@@ -561,6 +607,7 @@ public:
 
     void chiudi() {
         ripristinaCLIAINascoste();
+        prestazioni.ferma();
         if (avvisiRisparmio) { UnregisterPowerSettingNotification(avvisiRisparmio); avvisiRisparmio = nullptr; }
         fermaIcone();
         fermaNotifiche();
@@ -706,6 +753,20 @@ public:
         if (appDaAggiornare) { aggiornaApp(); dirty = true; }
         if (vetroDaRiposizionare) posizionaVetri();
         aggiornaStato(false);
+        // misure di sistema: il thread pubblica una copia al secondo; qui si aggiunge un punto alle sparkline
+        if (const auto pv = prestazioni.copia(); pv.versione != prestazioniOra.versione) {
+            prestazioniOra = pv;
+            const auto punto = [](std::deque<float>& s, double v) {
+                s.push_back((float)std::clamp(v, 0.0, 100.0));
+                while (s.size() > 48) s.pop_front();
+            };
+            punto(storiaCpu, pv.cpu);
+            punto(storiaRam, pv.ram);
+            punto(storiaGpu, pv.gpu);
+            const double discoMB = (pv.discoLettura + pv.discoScrittura) / (1024.0 * 1024.0);
+            punto(storiaDisco, (1.0 - std::exp(-discoMB / 24.0)) * 100.0);
+            dirty = true;
+        }
         // cestino pieno o vuoto (ogni 2 s)
         if (giroCestino++ % 4 == 0) {
             SHQUERYRBINFO q{}; q.cbSize = sizeof(q);
@@ -877,7 +938,7 @@ public:
         if (!forza && n == vuoleNascondersi && nI == vuoleNascondersiI) return;
         vuoleNascondersi = n; vuoleNascondersiI = nI; dirty = true;
         if (registro) { char b[360]; snprintf(b, 360, "a scomparsa: %s (primo piano %ls) %s", n ? "finestra a schermo intero" : "solo isola", c, perche); scrivi(b); }
-        if (nI) SetTimer(icone, TIMER_BORDO, 40, nullptr);
+        if (nI) SetTimer(icone, TIMER_BORDO, 80, nullptr);
         else KillTimer(icone, TIMER_BORDO);
         if (!n) { rivelato = false; fuoriDal = -1; }
         if (!nI) { rivelatoI = false; fuoriDalI = -1; }
@@ -1239,6 +1300,15 @@ private:
 
     // ---- stato ----
     std::vector<Voce> voci;
+    // Misure del sistema nella fascia vuota accanto al dock (prestazioni.h): il thread campiona, qui si disegna
+    prestazioni::Campionatore prestazioni;
+    prestazioni::Valori prestazioniOra{};
+    std::deque<float> storiaCpu, storiaRam, storiaGpu, storiaDisco;
+    double cpuAnim = 0, ramAnim = 0, gpuAnim = 0, discoAnim = 0;
+    double presenzaPrestazioni = 0, evidenzaPrestazioni = 0;
+    bool dettaglioPrestazioni = false, premutePrestazioni = false;
+    D2D1_RECT_F rettPrestazioni{};
+    RECT regionePrestazioni{};
     size_t primaNonFissata = 0;      // indice della prima app aperta ma non aggiunta alla barra (separatore)
     size_t primaFine = 0;            // indice della prima voce di fondo (pila, cestino, centro di controllo): altro separatore
     std::vector<std::wstring> ordineAperte;   // le app aperte restano nel posto in cui sono comparse la prima volta
@@ -1575,9 +1645,9 @@ private:
         if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&fdw)) || !fdw) return false;
         bool fontOk = true;   // un formato non creato: niente dock (lo usano tutti i disegni senza controlli)
         auto formato = [&](const wchar_t* font, DWRITE_FONT_WEIGHT peso, float px, IDWriteTextFormat** out) {
-            if (FAILED(fdw->CreateTextFormat(font, nullptr, peso, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px * dpi, L"it-it", out)) || !*out) {
+            if (FAILED(fdw->CreateTextFormat(font, nullptr, peso, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px * dpi, testi::locale(), out)) || !*out) {
                 // ripiego su Segoe UI (c'e' sempre): solo se manca anche quello il dock non parte
-                if (FAILED(fdw->CreateTextFormat(L"Segoe UI", nullptr, peso, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px * dpi, L"it-it", out)) || !*out) { fontOk = false; return; }
+                if (FAILED(fdw->CreateTextFormat(L"Segoe UI", nullptr, peso, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px * dpi, testi::locale(), out)) || !*out) { fontOk = false; return; }
             }
             testi::allinea(*out, DWRITE_TEXT_ALIGNMENT_CENTER);   // (in arabo da destra a sinistra, vedi testi.h)
             (*out)->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -1752,6 +1822,20 @@ private:
     // (il collegamento e il pacchetto li hanno gia', R20261121-230321-S3)
     static const wchar_t* argomentiDaAprire(const Voce& v) {
         return v.pacchetto.empty() && !v.ripiego.empty() && !v.argomenti.empty() ? v.argomenti.c_str() : nullptr;
+    }
+    // ... e da quale cartella: quella dell'exe, con le maiuscole vere. Prima non se ne passava nessuna e l'app ereditava
+    // quella di FluidWin (System32 se avviato con Windows): G-Helper partiva senza finestra e chiudeva quella gia' aperta
+    // (#39). Un collegamento con una cartella sua tiene la sua: ShellExecute usa questa solo se manca (provato con
+    // sviluppo\prove\finto_ghelper.cpp). I pacchetti dello Store non ne hanno bisogno
+    static std::wstring cartellaDaAprire(const Voce& v) {
+        if (!v.pacchetto.empty()) return L"";
+        return cartellaDi(percorsoVero(!v.ripiego.empty() ? v.ripiego : v.exe));
+    }
+    // apre la voce: il collegamento, il pacchetto o l'exe (con le maiuscole vere anche lui: aperto da un percorso in
+    // minuscolo, l'exe vede la sua cartella con maiuscole diverse da quella di lavoro, provato come sopra)
+    static void apriVoce(const Voce& v) {
+        const std::wstring cartella = cartellaDaAprire(v);
+        ShellExecuteW(nullptr, L"open", percorsoVero(daAprire(v)).c_str(), argomentiDaAprire(v), cartella.empty() ? nullptr : cartella.c_str(), SW_SHOWNORMAL);
     }
     // la voce trascinata, senza ambiguita': le aggiunte per collegamento (due collegamenti allo stesso exe, per esempio
     // due profili di un browser, sono due icone: con chiave() si ritrovava l'ultima, R20261120-013029-S1); le altre per
@@ -2782,6 +2866,170 @@ private:
             dc->DrawLine(p,perimetro[(i+1)%perimetro.size()],pennello,sp,tratto);
         }
     }
+
+    bool inPrestazioni(float x, float y) const {
+        return dentro(rettPrestazioni, x, y);
+    }
+
+    // Le quattro misure vivono nella fascia vuota accanto al dock, non dentro il vetro delle icone.
+    // Il clic apre il dettaglio verso l'alto: CPU/RAM/GPU/disco restano leggibili senza aprire Task Manager.
+    bool disegnaPrestazioni(float fondoL, float fondoR, float yb, bool scuro, double t) {
+        bool anima = false;
+        const bool possibile = !verticale() && prestazioniOra.versione > 1 && W > 720 * dpi;
+        const float larg = (dettaglioPrestazioni ? 320.0f : 292.0f) * dpi;
+        const float gapDock = 18 * dpi;
+        float x = fondoR + gapDock;
+        if (x + larg > W - 12 * dpi) x = fondoL - gapDock - larg;
+        const bool posto = possibile && x >= 12 * dpi && x + larg <= W - 12 * dpi;
+        const double obiettivo = posto ? 1.0 : 0.0;
+        const double p0 = presenzaPrestazioni;
+        presenzaPrestazioni = verso(presenzaPrestazioni, obiettivo, 0.10);
+        if (std::abs(presenzaPrestazioni - p0) > 0.0005) anima = true;
+        if (presenzaPrestazioni <= 0.01) {
+            rettPrestazioni = {};
+            return anima;
+        }
+
+        const float baseTop = yb - S - PAD, baseBottom = yb + PAD;
+        const float dettaglioH = dettaglioPrestazioni ? 86 * dpi : 0;
+        const D2D1_RECT_F r = {x, baseTop - dettaglioH, x + larg, baseBottom};
+        rettPrestazioni = r;
+        const float rr = 16 * dpi;
+        const float alfa = (float)std::clamp(presenzaPrestazioni, 0.0, 1.0);
+
+        const auto in = inPrestazioni(mouseX, mouseY) && mouseDentro;
+        const double e0 = evidenzaPrestazioni;
+        evidenzaPrestazioni = verso(evidenzaPrestazioni, in ? 1.0 : 0.0, 0.075);
+        if (std::abs(evidenzaPrestazioni - e0) > 0.0005) anima = true;
+        const float ev = (float)std::clamp(evidenzaPrestazioni, 0.0, 1.0);
+
+        // vetro locale: piu' denso del dock per non perdere i numeri sopra lo sfondo
+        pennello->SetColor(scuro ? D2D1::ColorF(0.055f, 0.060f, 0.075f, 0.90f * alfa)
+                                 : D2D1::ColorF(1, 1, 1, 0.92f * alfa));
+        dc->FillRoundedRectangle({r, rr, rr}, pennello);
+        if (ev > 0.01f) {
+            pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.075f * ev * alfa)
+                                     : D2D1::ColorF(0, 0, 0, 0.045f * ev * alfa));
+            dc->FillRoundedRectangle({r, rr, rr}, pennello);
+        }
+        pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, (0.16f + 0.12f * ev) * alfa)
+                                 : D2D1::ColorF(0, 0, 0, (0.11f + 0.08f * ev) * alfa));
+        dc->DrawRoundedRectangle({r, rr, rr}, pennello, 1.0f);
+
+        const D2D1_COLOR_F colori[] = {
+            {0.30f, 0.67f, 1.00f, 1.0f},   // CPU
+            {0.28f, 0.86f, 0.62f, 1.0f},   // RAM
+            {0.68f, 0.49f, 1.00f, 1.0f},   // GPU
+            {1.00f, 0.66f, 0.24f, 1.0f}    // disco
+        };
+        double valori[] = {prestazioniOra.cpu, prestazioniOra.ram, prestazioniOra.gpu,
+                           (1.0 - std::exp(-((prestazioniOra.discoLettura + prestazioniOra.discoScrittura) / (1024.0 * 1024.0)) / 24.0)) * 100.0};
+        double& aCpu = cpuAnim; double& aRam = ramAnim; double& aGpu = gpuAnim; double& aDisco = discoAnim;
+        double* animati[] = {&aCpu, &aRam, &aGpu, &aDisco};
+        for (int i = 0; i < 4; i++) {
+            const double prima = *animati[i];
+            *animati[i] = verso(*animati[i], valori[i], 0.075);
+            if (std::abs(*animati[i] - prima) > 0.003) anima = true;
+        }
+
+        auto testoMetrica = [&](int i, bool dettaglio) {
+            wchar_t b[160] = L"";
+            if (i == 0) {
+                if (dettaglio) swprintf(b, 160, L"%.0f%%  %.2f GHz", prestazioniOra.cpu, prestazioniOra.cpuGHz);
+                else swprintf(b, 160, L"%.0f%%", prestazioniOra.cpu);
+            } else if (i == 1) {
+                if (dettaglio) swprintf(b, 160, L"%.1f / %.1f GB", prestazioniOra.ramUsata / 1073741824.0, prestazioniOra.ramTotale / 1073741824.0);
+                else swprintf(b, 160, L"%.0f%%", prestazioniOra.ram);
+            } else if (i == 2) {
+                if (dettaglio) swprintf(b, 160, L"%.0f%%  %.1f / %.1f GB", prestazioniOra.gpu,
+                                        prestazioniOra.vramUsata / 1073741824.0, prestazioniOra.vramBudget / 1073741824.0);
+                else swprintf(b, 160, L"%.0f%%", prestazioniOra.gpu);
+            } else {
+                if (dettaglio) swprintf(b, 160, L"R %.1f  W %.1f MB/s", prestazioniOra.discoLettura / 1048576.0,
+                                        prestazioniOra.discoScrittura / 1048576.0);
+                else swprintf(b, 160, L"%.1fM", (prestazioniOra.discoLettura + prestazioniOra.discoScrittura) / 1048576.0);
+            }
+            return std::wstring(b);
+        };
+        auto colore = [&](int i, double v) {
+            D2D1_COLOR_F c = colori[i];
+            if (v >= 85.0) c = D2D1::ColorF(1.0f, 0.31f, 0.25f, 1.0f);
+            else if (v >= 65.0) c = D2D1::ColorF(1.0f, 0.53f, 0.20f, 1.0f);
+            return c;
+        };
+
+        if (!dettaglioPrestazioni) {
+            const float pad = 9 * dpi, gap = 6 * dpi;
+            const float cw = (r.right - r.left - 2 * pad - 3 * gap) / 4;
+            for (int i = 0; i < 4; i++) {
+                const float x0 = r.left + pad + i * (cw + gap);
+                const D2D1_COLOR_F c = colore(i, valori[i]);
+                const D2D1_COLOR_F cc = {c.r, c.g, c.b, alfa};
+                const double v = std::clamp(*animati[i], 0.0, 100.0);
+                const wchar_t* nomi[] = {L"CPU", L"RAM", L"GPU", L"DISK"};
+                pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.48f * alfa) : D2D1::ColorF(0, 0, 0, 0.46f * alfa));
+                dc->DrawText(nomi[i], (UINT32)wcslen(nomi[i]), fmtSotto, {x0, r.top + 7 * dpi, x0 + cw, r.top + 22 * dpi}, pennello);
+                pennello->SetColor(cc);
+                const std::wstring s = testoMetrica(i, false);
+                dc->DrawText(s.c_str(), (UINT32)s.size(), fmtVoce, {x0, r.top + 18 * dpi, x0 + cw, r.top + 35 * dpi}, pennello);
+                pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.12f * alfa) : D2D1::ColorF(0, 0, 0, 0.10f * alfa));
+                dc->FillRoundedRectangle({{x0, r.top + 34 * dpi, x0 + cw, r.top + 37 * dpi}, 1.5f * dpi, 1.5f * dpi}, pennello);
+                pennello->SetColor(cc);
+                dc->FillRoundedRectangle({{x0, r.top + 34 * dpi, x0 + cw * (float)(v / 100.0), r.top + 37 * dpi}, 1.5f * dpi, 1.5f * dpi}, pennello);
+
+                const std::deque<float>* st[] = {&storiaCpu, &storiaRam, &storiaGpu, &storiaDisco};
+                const auto& q = *st[i];
+                if (q.size() >= 2) {
+                    const float h = 13 * dpi;
+                    const float y0 = r.top + 40 * dpi, passo = cw / 47.0f;
+                    pennello->SetColor({c.r, c.g, c.b, 0.55f * alfa});
+                    for (size_t k = 1; k < q.size(); k++) {
+                        const float xa = x0 + (k - 1) * passo, xb = x0 + k * passo;
+                        const float ya = y0 + h - std::clamp(q[k - 1], 0.0f, 100.0f) * h / 100.0f;
+                        const float yb2 = y0 + h - std::clamp(q[k], 0.0f, 100.0f) * h / 100.0f;
+                        dc->DrawLine({xa, ya}, {xb, yb2}, pennello, 1.1f * dpi);
+                    }
+                }
+            }
+        } else {
+            const D2D1_COLOR_F ink = scuro ? D2D1::ColorF(1, 1, 1, 0.92f * alfa) : D2D1::ColorF(0.07f, 0.07f, 0.09f, 0.90f * alfa);
+            pennello->SetColor(ink);
+            const std::wstring titolo = testi::t(L"Prestazioni", L"Performance");
+            dc->DrawText(titolo.c_str(), (UINT32)titolo.size(), fmtTitolo, {r.left + 11 * dpi, r.top + 5 * dpi, r.right - 56 * dpi, r.top + 23 * dpi}, pennello);
+            pennello->SetColor({0.28f, 0.86f, 0.62f, 0.95f * alfa});
+            dc->FillEllipse({{r.right - 17 * dpi, r.top + 13 * dpi}, 3 * dpi, 3 * dpi}, pennello);
+            pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.42f * alfa) : D2D1::ColorF(0, 0, 0, 0.38f * alfa));
+            const std::wstring live = testi::t(L"LIVE", L"LIVE");
+            dc->DrawText(live.c_str(), (UINT32)live.size(), fmtSotto, {r.right - 48 * dpi, r.top + 5 * dpi, r.right - 11 * dpi, r.top + 23 * dpi}, pennello);
+            const float top = r.top + 25 * dpi, rowH = 15 * dpi;
+            for (int i = 0; i < 4; i++) {
+                const float y0 = top + i * rowH;
+                const D2D1_COLOR_F c = colore(i, valori[i]);
+                const wchar_t* nomi[] = {L"CPU", L"RAM", L"GPU", L"DISK"};
+                pennello->SetColor({c.r, c.g, c.b, 0.95f * alfa});
+                dc->DrawText(nomi[i], (UINT32)wcslen(nomi[i]), fmtSotto, {r.left + 11 * dpi, y0, r.left + 53 * dpi, y0 + 14 * dpi}, pennello);
+                const std::wstring s = testoMetrica(i, true);
+                pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.86f * alfa) : D2D1::ColorF(0.08f, 0.08f, 0.1f, 0.82f * alfa));
+                dc->DrawText(s.c_str(), (UINT32)s.size(), fmtSotto, {r.left + 54 * dpi, y0 - 1 * dpi, r.right - 11 * dpi, y0 + 14 * dpi}, pennello);
+                const float largBar = r.right - r.left - 65 * dpi;
+                pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.11f * alfa) : D2D1::ColorF(0, 0, 0, 0.09f * alfa));
+                dc->FillRoundedRectangle({{r.left + 54 * dpi, y0 + 13 * dpi, r.left + 54 * dpi + largBar, y0 + 15 * dpi}, 1 * dpi, 1 * dpi}, pennello);
+                pennello->SetColor({c.r, c.g, c.b, 0.92f * alfa});
+                dc->FillRoundedRectangle({{r.left + 54 * dpi, y0 + 13 * dpi, r.left + 54 * dpi + largBar * (float)(std::clamp(*animati[i], 0.0, 100.0) / 100.0), y0 + 15 * dpi}, 1 * dpi, 1 * dpi}, pennello);
+            }
+        }
+
+        // un filo di luce verso il dock: lega visivamente la capsula alla barra
+        if (x > fondoR) {
+            pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.12f * alfa) : D2D1::ColorF(0, 0, 0, 0.09f * alfa));
+            dc->DrawLine({fondoR + 3 * dpi, (baseTop + baseBottom) / 2}, {r.left - 4 * dpi, (baseTop + baseBottom) / 2}, pennello, 1.0f);
+        } else {
+            pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.12f * alfa) : D2D1::ColorF(0, 0, 0, 0.09f * alfa));
+            dc->DrawLine({r.right + 4 * dpi, (baseTop + baseBottom) / 2}, {fondoL - 3 * dpi, (baseTop + baseBottom) / 2}, pennello, 1.0f);
+        }
+        return anima;
+    }
+
     void render(double t) {
         // chiaro o scuro: dal tema, o da quanto e' chiaro il colore scelto per il dock (puntini, separatori, testi)
         const bool scuro = coloreAuto ? temaScuro() : fondoScuro;
@@ -3130,6 +3378,13 @@ private:
         // testa del dock (musica e timer, notch a scomparsa): all'inizio, prima della prima icona
         movimento |= disegnaTestaDock(sinistra, yb, scuro, t);
 
+        // prestazioni: capsula nella fascia vuota a destra (o a sinistra, se li' non c'e' posto)
+        movimento |= disegnaPrestazioni(fondoL, fondoR, yb, scuro, t);
+        if (rettPrestazioni.right > rettPrestazioni.left) {
+            zonaDockL = std::min(zonaDockL, rettPrestazioni.left);
+            zonaDockR = std::max(zonaDockR, rettPrestazioni.right);
+        }
+
         // icona sotto il mouse ricalcolata sulle posizioni appena disegnate (il dock si muove anche col mouse fermo)
         sopra = (mouseDentro && mouseSulDock) ? iconaInPunto(mouseX, mouseY) : -1;
 
@@ -3185,6 +3440,16 @@ private:
             }
             etichettaCx = (v.rett.left + v.rett.right) / 2; etichettaTop = v.rett.top - 12 * dpi;
             etichettaVoluta = true;
+        } else if (mouseDentro && inPrestazioni(mouseX, mouseY) && !ant.aperta()) {
+            etichettaTesto = testi::t(L"Prestazioni", L"Performance");
+            if (!prestazioniOra.gpuNome.empty()) {
+                std::wstring g = prestazioniOra.gpuNome;
+                if (g.size() > 42) g = g.substr(0, 41) + L"\u2026";
+                etichettaTesto += L" \u00b7 " + g;
+            }
+            etichettaCx = (rettPrestazioni.left + rettPrestazioni.right) / 2;
+            etichettaTop = rettPrestazioni.top - 10 * dpi;
+            etichettaVoluta = true;
         } else if (statoSopra >= 0 && statoPremuto < 0 && nessunaScheda()) {   // con un pannello aperto l'etichetta lo coprirebbe
             etichettaTesto = descrizioneStato(statoSopra);
             etichettaCx = (rettStato[statoSopra].left + rettStato[statoSopra].right) / 2; etichettaTop = isola.top - 10 * dpi;
@@ -3234,14 +3499,17 @@ private:
         };
         const RECT rd = rettFin(fondoL - 2, std::min(regTop - 2, (float)H), fondoR + 2, (float)H);
         const RECT rs = isola.right > isola.left ? rettFin(isola.left - 2, std::min(isola.top - 2, (float)H), isola.right + 2, (float)H) : RECT{};
+        const RECT rp = rettPrestazioni.right > rettPrestazioni.left
+            ? rettFin(rettPrestazioni.left - 2, rettPrestazioni.top - 2, rettPrestazioni.right + 2, rettPrestazioni.bottom + 2) : RECT{};
         RECT re{};
         if (etichettaAlfa > 0.01) re = {(int)rettEtichetta.left - 2, (int)rettEtichetta.top - 2, (int)rettEtichetta.right + 2, (int)rettEtichetta.bottom + 2};
-        if (!EqualRect(&rd, &regioneDock) || !EqualRect(&rs, &regioneIsola) || !EqualRect(&re, &regioneEtichetta)) {
-            regioneDock = rd; regioneIsola = rs; regioneEtichetta = re;
+        if (!EqualRect(&rd, &regioneDock) || !EqualRect(&rs, &regioneIsola) || !EqualRect(&re, &regioneEtichetta) || !EqualRect(&rp, &regionePrestazioni)) {
+            regioneDock = rd; regioneIsola = rs; regioneEtichetta = re; regionePrestazioni = rp;
             HRGN rg = CreateRectRgnIndirect(&rd), ri = CreateRectRgnIndirect(&rs);
             CombineRgn(rg, rg, ri, RGN_OR); DeleteObject(ri);
+            if (!IsRectEmpty(&rp)) { HRGN rt = CreateRectRgnIndirect(&rp); CombineRgn(rg, rg, rt, RGN_OR); DeleteObject(rt); }
             if (!IsRectEmpty(&re)) { HRGN rt = CreateRectRgnIndirect(&re); CombineRgn(rg, rg, rt, RGN_OR); DeleteObject(rt); }
-            SetWindowRgn(icone, rg, FALSE);
+            if (!SetWindowRgn(icone, rg, FALSE)) DeleteObject(rg);
         }
     }
 
@@ -3844,7 +4112,11 @@ private:
         }
         SYSTEMTIME st; GetLocalTime(&st);
         wchar_t b[96];
-        swprintf(b, 96, L"%02d:%02d", st.wHour, st.wMinute);
+        // Orario sempre a 12 ore, con AM/PM localizzato da Windows. Prima era sempre 24 ore.
+        if (!GetTimeFormatEx(testi::locale(), 0, &st, L"h:mm tt", b, 96)) {
+            int h12 = st.wHour % 12; if (!h12) h12 = 12;
+            swprintf(b, 96, L"%d:%02d", h12, st.wMinute);
+        }
         if (testoOra != b) {
             testoOra = b; cambiato = true;
             const wchar_t* loc = testi::locale();
@@ -4739,6 +5011,7 @@ public:
     void volumeTasto(int verso, float& livello, bool& silenzio);
 
     std::vector<std::pair<std::wstring, std::wstring>> elencoApp();
+    std::wstring iconaPerComando(const std::wstring& avvio) const;
 
     D2D1_RECT_F rettCentro() const;
     D2D1_RECT_F rettAI() const;
@@ -5432,7 +5705,7 @@ private:
         if (v.avvio == AVVIO_CESTINO) { ShellExecuteW(nullptr, L"open", L"shell:RecycleBinFolder", nullptr, nullptr, SW_SHOWNORMAL); return; }
         if (v.finestre.empty()) {
             segnaLancio(v);   // la sua prima finestra uscira' dall'icona col genio
-            ShellExecuteW(nullptr, L"open", daAprire(v).c_str(), argomentiDaAprire(v), nullptr, SW_SHOWNORMAL);
+            apriVoce(v);
             v.rimbalzoT0 = ultimoT;   // rimbalza finche' l'app non si apre
             appDaAggiornare = true;
             return;
@@ -5473,6 +5746,18 @@ private:
     // aperte; senza finestre (app chiusa nell'area di notifica) la si riapre come farebbe Windows. Dei browser si porta
     // davanti la finestra, non la scheda che suona: Windows non dice quale sia
 public:
+    // Win+1..9 e Win+0 (#50): con la barra di Windows nascosta Explorer li ignora (misurato: Win+1 apre Esplora file
+    // con la barra visibile, niente con la barra nascosta). Li fa il dock, come la barra: l'app numero n (fissate e
+    // aperte, nell'ordine del dock, senza App, pila, cestino e centro di controllo), con lo stesso effetto del clic
+    bool apriNumero(int n) {
+        int k = 0;
+        for (size_t i = 0; i < voci.size(); i++) {
+            if (voci[i].uscente || (!voci[i].avvio.empty() && voci[i].avvio[0] == L'*')) continue;
+            if (++k == n) { clic((int)i); return true; }
+        }
+        return false;
+    }
+
     void apriAppMusica(const std::wstring& aumidMusica) {
         if (aumidMusica.empty()) return;
         const std::wstring a = minuscolo(aumidMusica);
@@ -5948,7 +6233,7 @@ private:
         }
         if (s == 1) {
             // (stessa scelta del clic normale: collegamento Store vecchio -> il pacchetto, R20261121-001416-S15)
-            segnaLancio(v); ShellExecuteW(nullptr, L"open", daAprire(v).c_str(), argomentiDaAprire(v), nullptr, SW_SHOWNORMAL);
+            segnaLancio(v); apriVoce(v);
             for (auto& x : this->voci) if (!x.uscente && chiave(x) == chiave(v)) x.rimbalzoT0 = ultimoT;   // la voce di adesso
             dirty = true;
         }
@@ -6015,7 +6300,7 @@ private:
                 if (d->mouseDentro && d->mouseX == lx && d->mouseY == ly) return 0;
                 d->mouseDentro = true;
                 d->mouseX = lx; d->mouseY = ly;
-                const bool isola = d->sullIsola(d->mouseX, d->mouseY);
+                const bool isola = d->sullIsola(d->mouseX, d->mouseY) || d->inPrestazioni(d->mouseX, d->mouseY);
                 // (l'ora in fondo al dock e' parte del dock: l'ingrandimento resta, altrimenti il dock si stringerebbe
                 // e l'ora scapperebbe da sotto il mouse, per poi tornare)
                 d->mouseSulDock = !isola || d->oraNelDock || d->mostraLingua;
@@ -6041,10 +6326,13 @@ private:
             case WM_MOUSELEAVE:
                 if (d->trascinando || d->presaDock) return 0;
                 d->mouseDentro = false; d->mouseSulDock = false; d->sopra = -1; d->premuta = -1;
-                d->statoSopra = -1; d->statoPremuto = -1; d->tastoPremuto = -1; d->dirty = true;
+                d->statoSopra = -1; d->statoPremuto = -1; d->tastoPremuto = -1; d->premutePrestazioni = false; d->dirty = true;
                 return 0;
             case WM_LBUTTONDOWN: {
                 float x = 0, y = 0; d->logico((float)GET_X_LPARAM(l), (float)GET_Y_LPARAM(l), x, y);
+                if (d->inPrestazioni(x, y)) {
+                    d->premutePrestazioni = true; d->dirty = true; return 0;
+                }
                 const int icona = d->iconaInPunto(x, y);
                 if (!d->presaDock && !d->trascinando && !d->spostamento && (GetKeyState(VK_MENU) & 0x8000) &&
                     (icona >= 0 || d->inTesta(x, y) || d->sullIsola(x, y) ||
@@ -6073,6 +6361,12 @@ private:
             case WM_LBUTTONUP: {
                 if (d->presaDock) { d->terminaPresa(true); return 0; }
                 float x = 0, y = 0; d->logico((float)GET_X_LPARAM(l), (float)GET_Y_LPARAM(l), x, y);
+                if (d->premutePrestazioni) {
+                    d->premutePrestazioni = false;
+                    if (d->inPrestazioni(x, y)) d->dettaglioPrestazioni = !d->dettaglioPrestazioni;
+                    d->dirty = true;
+                    return 0;
+                }
                 if (d->trascinando) { d->fineTrascina(); d->statoPremuto = -1; return 0; }   // (posata: niente clic)
                 if (GetCapture() == h) ReleaseCapture();
                 if (d->tastoPremuto != -1) {   // testa: il tasto premuto, se il mouse e' ancora sopra
