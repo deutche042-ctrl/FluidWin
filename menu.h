@@ -119,6 +119,98 @@ static std::vector<Voce> daHmenu(HMENU m) {
     return v;
 }
 
+namespace nativo {
+
+struct Pulizia {
+    HMENU menu = nullptr;
+    std::vector<HBITMAP> bitmap;
+    ~Pulizia() {
+        if (menu) DestroyMenu(menu);
+        for (HBITMAP b : bitmap) if (b) DeleteObject(b);
+    }
+};
+
+// Un'icona BGRA premoltiplicata (quella gia' pronta per le jump list) come bitmap di menu.
+// SetMenuItemBitmaps vuole la misura del segno di spunta del tema: si campiona qui, senza GDI+ o WIC.
+inline HBITMAP icona(const uint32_t* src, int lato, int misura) {
+    if (!src || lato <= 0 || misura <= 0) return nullptr;
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = misura;
+    bi.bmiHeader.biHeight = -misura;   // top-down
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bit = nullptr;
+    HBITMAP b = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bit, nullptr, 0);
+    if (!b || !bit) { if (b) DeleteObject(b); return nullptr; }
+    auto* dst = reinterpret_cast<uint32_t*>(bit);
+    for (int y = 0; y < misura; y++) {
+        const int sy = std::min(lato - 1, y * lato / misura);
+        for (int x = 0; x < misura; x++) {
+            const int sx = std::min(lato - 1, x * lato / misura);
+            dst[y * misura + x] = src[sy * lato + sx];
+        }
+    }
+    return b;
+}
+
+inline void aggiungi(Pulizia& p, const Voce& v) {
+    if (v.separatore) {
+        AppendMenuW(p.menu, MF_SEPARATOR, 0, nullptr);
+        return;
+    }
+    if (v.testo.empty()) return;
+    UINT f = MF_STRING;
+    if (v.titolo) f |= MF_DISABLED;
+    if (v.disattivata) f |= MF_GRAYED;
+    if (v.spuntata) f |= MF_CHECKED;
+    UINT id = v.titolo ? 0 : v.id;
+    AppendMenuW(p.menu, f, id, v.testo.c_str());
+    if (!v.titolo && v.pixel && v.latoPixel > 0) {
+        const int misura = std::max(12, (int)GetSystemMetrics(SM_CXMENUCHECK));
+        if (HBITMAP b = icona(v.pixel, v.latoPixel, misura)) {
+            SetMenuItemBitmaps(p.menu, id, MF_BYCOMMAND, b, b);
+            p.bitmap.push_back(b);
+        }
+    }
+}
+
+}  // namespace nativo
+
+// Il menu vero di Windows (TrackPopupMenuEx) con le stesse voci di mostra(): niente finestra ne' disegno D2D.
+// Serve alle voci che devono sembrare e comportarsi come quelle native della barra delle applicazioni.
+inline UINT mostraNativo(const std::vector<Voce>& voci, POINT pt, HWND proprietario, bool versoAlto = false) {
+    nativo::Pulizia p;
+    p.menu = CreatePopupMenu();
+    if (!p.menu) return 0;
+    MENUINFO mi{}; mi.cbSize = sizeof(mi); mi.fMask = MIM_STYLE; mi.dwStyle = MNS_CHECKORBMP;
+    SetMenuInfo(p.menu, &mi);
+    for (const Voce& v : voci) {
+        if (v.separatore) {
+            const int n = GetMenuItemCount(p.menu);
+            if (n == 0) continue;
+            MENUITEMINFOW ultimo{}; ultimo.cbSize = sizeof(ultimo); ultimo.fMask = MIIM_FTYPE;
+            if (GetMenuItemInfoW(p.menu, (UINT)n - 1, TRUE, &ultimo) && (ultimo.fType & MFT_SEPARATOR)) continue;
+        }
+        nativo::aggiungi(p, v);
+    }
+    while (GetMenuItemCount(p.menu) > 0) {
+        MENUITEMINFOW ultimo{}; ultimo.cbSize = sizeof(ultimo); ultimo.fMask = MIIM_FTYPE;
+        if (!GetMenuItemInfoW(p.menu, (UINT)GetMenuItemCount(p.menu) - 1, TRUE, &ultimo) || !(ultimo.fType & MFT_SEPARATOR)) break;
+        DeleteMenu(p.menu, (UINT)GetMenuItemCount(p.menu) - 1, MF_BYPOSITION);
+    }
+    if (GetMenuItemCount(p.menu) == 0) return 0;
+
+    SetForegroundWindow(proprietario);
+    UINT comando = TrackPopupMenuEx(
+        p.menu,
+        TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_LEFTALIGN | (versoAlto ? TPM_BOTTOMALIGN : TPM_TOPALIGN),
+        pt.x, pt.y, proprietario, nullptr);
+    PostMessageW(proprietario, WM_NULL, 0, 0);   // il menu si chiude anche con Esc o clic fuori
+    return comando;
+}
+
 class Menu {
 public:
     // Mostra il menu con l'angolo in alto a sinistra in pt (o sopra pt, se versoAlto); restituisce l'id scelto.

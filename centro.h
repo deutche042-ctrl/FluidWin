@@ -3598,7 +3598,8 @@ void Motore::menuAppSfondo(const AppSfondo& a, POINT pt, HWND prop) {
     // un'altra app, che "Chiudi" non deve toccare (come nel menu del dock, R20261121-001416-S7)
     std::vector<DWORD> pidPrima;
     for (HWND h : fin) { DWORD p = 0; GetWindowThreadProcessId(h, &p); pidPrima.push_back(p); }
-    const UINT s = menu::mostra(voci, pt, prop, true);   // il pannello e' in fondo: il menu sale
+    // menu vero di Windows (TrackPopupMenuEx), non il menu disegnato da FluidWin: stesse voci e stessi comandi
+    const UINT s = menu::mostraNativo(voci, pt, prop, true);   // il pannello e' in fondo: il menu sale
     if (s >= 1000 && (size_t)(s - 1000) < comandi.size()) { jumplist::avvia(*comandi[s - 1000]); return; }
     if (s >= 100 && (size_t)(s - 100) < fin.size() && IsWindow(fin[s - 100])) {
         ShowWindowAsync(fin[s - 100], IsIconic(fin[s - 100]) ? SW_RESTORE : SW_SHOW);
