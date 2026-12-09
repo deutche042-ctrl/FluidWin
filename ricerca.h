@@ -196,9 +196,9 @@ public:
                 if (w < 32 || w == 127 || (GetKeyState(VK_CONTROL) & 0x8000)) return true;
                 const wchar_t c = (wchar_t)w;
                 if (IS_HIGH_SURROGATE(c)) {
+                    if (haSelezione()) eliminaSelezione();
                     saltaBasso = testo.size() + 2 > 512;
                     if (!saltaBasso) {
-                        if (haSelezione()) eliminaSelezione();
                         testo.insert(posCursore, 1, c);
                         ++posCursore; ancoraSelezione = posCursore;
                     }
@@ -244,6 +244,7 @@ public:
             case WM_LBUTTONDOWN: {
                 const int mx = GET_X_LPARAM(l), my = GET_Y_LPARAM(l);
                 if (my >= 0 && my < (int)(ALTO_BARRA * v.dpi) && mx >= (int)(54 * v.dpi) && mx < v.W - (int)(24 * v.dpi)) {
+                    SetFocus(hw);
                     posCursore = posizioneDaX((float)mx);
                     ancoraSelezione = posCursore;
                     trascinaTesto = true;
