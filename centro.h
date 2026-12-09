@@ -4073,6 +4073,12 @@ inline auto Motore::elencoApp() -> std::vector<std::pair<std::wstring, std::wstr
     return r;
 }
 
+inline auto Motore::iconaPerComando(const std::wstring& avvio) const -> std::wstring {
+    for (const auto& a : tutteApp) if (a.avvio == avvio) return sorgenteIconaL(a);
+    for (const auto& a : tuttiGiochi) if (a.avvio == avvio) return sorgenteIconaL(a);
+    return avvio;
+}
+
 // l'icona del centro di controllo a riposo, in coordinate della finestra del dock (non si muove con l'ingrandimento:
 // e' il punto da cui il centro di controllo nasce e a cui torna)
 inline auto Motore::rettCentro() const -> D2D1_RECT_F {

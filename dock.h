@@ -4801,6 +4801,7 @@ public:
     void volumeTasto(int verso, float& livello, bool& silenzio);
 
     std::vector<std::pair<std::wstring, std::wstring>> elencoApp();
+    std::wstring iconaPerComando(const std::wstring& avvio) const;
 
     D2D1_RECT_F rettCentro() const;
     D2D1_RECT_F rettAI() const;

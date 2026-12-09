@@ -2941,7 +2941,7 @@ static void passo(double t) {
         if (!elementi.empty() || serveGenio) {
             const double t1 = ora();
             if (!gGenio.visibile) gGenio.sotto = gDockOk ? gDock.finestraPiuBassa() : nullptr;
-            if (!gGenio.mostra(true)) { gGenio.perso = true; return; }
+            gGenio.mostra(true);
             gGenio.disegna(elementi);
             if (gLog && ora() - t1 > 0.012) logf("disegno lento: %.1f ms", (ora() - t1) * 1000);
         }
@@ -4622,7 +4622,7 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             return 0;
         case WM_DISPLAYCHANGE:
-            aggiornaOrigine(); if (gGenioOk && !gGenio.aggiornaSchermo()) gGenio.perso = true;
+            aggiornaOrigine(); if (gGenioOk) gGenio.aggiornaSchermo();
             SetTimer(h, 12, 800, nullptr);   // la scala nuova si legge quando Windows ha finito di cambiarla
             return 0;
         // un programma chiede a FluidWin di chiudersi (per esempio taskkill senza /F): uscita pulita, come da "Esci"
@@ -5196,6 +5196,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     logf("indicatore del volume: %d (errore %lu), thread principale %lu", (int)gOsdOk, gOsdOk ? 0 : GetLastError(), GetCurrentThreadId());
     gPanoramica.idonea = finestraApp;
     gRicerca.elencoApp = []() { return gDockOk ? gDock.elencoApp() : std::vector<std::pair<std::wstring, std::wstring>>{}; };
+    gRicerca.iconaPer = [](const std::wstring& a) { return gDockOk ? gDock.iconaPerComando(a) : a; };
     gRicerca.apriImpostazioni = [] { apriImpostazioni(false); };   // (dalla ricerca: crescono dal centro dello schermo)
     gRicerca.conOnda = []() { return gMovimento && impostazioni::valori().onda; };
     gRicerca.registro = [](const char* s) { logf("%s", s); };

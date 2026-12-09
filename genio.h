@@ -156,12 +156,7 @@ public:
         wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT { return m == WM_CLOSE ? 0 : DefWindowProcW(h, m, w, l); };   // mai distrutta da WM_CLOSE
         RegisterClassW(&wc);
         origine = {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)};
-        const int grande = 16384;   // D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
-        const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-        if (vw <= 0 || vh <= 0 || vw > grande || vh > grande) return false;
-        // L'overlay resta 1x1 finche' non c'e' una vera animazione: il virtual screen completo viene allocato
-        // solo al primo mostra(true), non all'avvio.
-        W = H = 1;
+        W = GetSystemMetrics(SM_CXVIRTUALSCREEN); H = GetSystemMetrics(SM_CYVIRTUALSCREEN);
         finestra = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
                                    WS_EX_TRANSPARENT | WS_EX_LAYERED,
                                    wc.lpszClassName, L"", WS_POPUP, -32000, -32000, 1, 1, nullptr, nullptr, inst, nullptr);
@@ -356,51 +351,24 @@ public:
     // Fuori dalle animazioni la finestra e' 1x1 e fuori schermo: una finestra in primo piano grande quanto lo schermo
     // farebbe credere a Windows che sia aperta un'app a schermo intero (e per esempio silenzierebbe le notifiche).
     // Resta pero' sempre "mostrata": cosi' per attivarla basta allargarla, senza il ritardo di una nuova comparsa.
-    bool mostra(bool si) {
-        if (si == visibile) return true;
+    void mostra(bool si) {
+        if (si == visibile) return;
         visibile = si;
         // sotto al dock (se c'e'): la finestra che si riduce gli passa dietro e sparisce sotto il suo vetro
-        if (si) {
-            if (!aggiornaSchermo()) {
-                visibile = false;
-                SetWindowPos(finestra, nullptr, -32000, -32000, 1, 1, SWP_NOACTIVATE | SWP_NOZORDER);
-                return false;
-            }
-            SetWindowPos(finestra, sotto ? sotto : HWND_TOPMOST, origine.x, origine.y, W, H, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        } else {
-            SetWindowPos(finestra, nullptr, -32000, -32000, 1, 1, SWP_NOACTIVATE | SWP_NOZORDER);
-            rimpicciolisci();
-        }
-        return true;
-    }
-
-    void rimpicciolisci() {
-        if (!sc || (W == 1 && H == 1)) return;
-        ctx->OMSetRenderTargets(0, nullptr, nullptr);
-        if (rtv) { rtv->Release(); rtv = nullptr; }
-        ctx->Flush();
-        if (SUCCEEDED(sc->ResizeBuffers(0, 1, 1, DXGI_FORMAT_UNKNOWN, 0))) { W = H = 1; }
-        if (!rtv && sc) {
-            ID3D11Texture2D* bb = nullptr;
-            if (SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb) {
-                if (FAILED(dev->CreateRenderTargetView(bb, nullptr, &rtv))) rtv = nullptr;
-                bb->Release();
-            }
-        }
+        if (si) SetWindowPos(finestra, sotto ? sotto : HWND_TOPMOST, origine.x, origine.y, W, H, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        else SetWindowPos(finestra, nullptr, -32000, -32000, 1, 1, SWP_NOACTIVATE | SWP_NOZORDER);
     }
 
     // Schermi cambiati (risoluzione, monitor collegato o tolto, rotazione): l'overlay torna a coprire tutto lo schermo
     // virtuale, con una superficie della misura nuova (prima restava quella vecchia e il genio usciva deformato)
-    bool aggiornaSchermo() {
+    void aggiornaSchermo() {
         origine = {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)};
-        if (!visibile) { rimpicciolisci(); return true; }
         const int w = GetSystemMetrics(SM_CXVIRTUALSCREEN), hh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
         if ((w != W || hh != H) && sc && w > 0 && hh > 0) {
             ctx->OMSetRenderTargets(0, nullptr, nullptr);
             if (rtv) { rtv->Release(); rtv = nullptr; }
             ctx->Flush();
-            if (FAILED(sc->ResizeBuffers(0, (UINT)w, (UINT)hh, DXGI_FORMAT_UNKNOWN, 0))) return false;
-            W = w; H = hh;
+            if (SUCCEEDED(sc->ResizeBuffers(0, (UINT)w, (UINT)hh, DXGI_FORMAT_UNKNOWN, 0))) { W = w; H = hh; }
         }
         // la vista si rifa' anche a misura invariata se manca (prima, fallita una volta, il genio restava senza
         // superficie per sempre a quella risoluzione, R20261121-003154-S6)
@@ -409,7 +377,6 @@ public:
             if (SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb) { if (FAILED(dev->CreateRenderTargetView(bb, nullptr, &rtv))) rtv = nullptr; bb->Release(); }
         }
         if (visibile) SetWindowPos(finestra, sotto ? sotto : HWND_TOPMOST, origine.x, origine.y, W, H, SWP_NOACTIVATE);
-        return rtv != nullptr;
     }
 
     // la GPU e' stata persa (driver aggiornato o riavviato, errore della scheda video): niente si disegna piu' finche'

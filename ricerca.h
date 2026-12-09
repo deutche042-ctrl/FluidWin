@@ -97,6 +97,7 @@ private:
 class Ricerca {
 public:
     std::function<std::vector<std::pair<std::wstring, std::wstring>>()> elencoApp;   // nome, comando d'avvio
+    std::function<std::wstring(const std::wstring&)> iconaPer;                      // comando -> sorgente icona
     std::function<void()> apriImpostazioni;                                          // impostazioni di FluidWin
     std::function<bool()> conOnda;                                                   // onda di luce accesa nelle impostazioni
     void (*registro)(const char*) = nullptr;
@@ -622,7 +623,8 @@ private:
             std::stable_sort(trovate.begin(), trovate.end(), [](auto& a, auto& b) { return a.first > b.first; });
             for (size_t i = 0; i < trovate.size() && i < 5; i++) {
                 const auto& a = app[trovate[i].second];
-                risultati.push_back({T_APP, a.first, testi::t(L"App", L"App"), a.second, a.second});
+                const std::wstring sorgente = iconaPer ? iconaPer(a.second) : a.second;
+                risultati.push_back({T_APP, a.first, testi::t(L"App", L"App"), a.second, sorgente});
             }
             int n = 0;
             for (const auto& s : pagine()) {
@@ -916,7 +918,42 @@ private:
         HBITMAP hb = nullptr;
         const HRESULT hr = fab->GetImage({lato, lato}, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hb);
         fab->Release();
-        if (FAILED(hr) || !hb) return false;
+        if (FAILED(hr) || !hb) {
+            // alcuni comandi (URI di Steam/Epic, AppUserModelID non risolvibili) non hanno un'immagine shell:
+            // quando il chiamante conosce l'exe vero arriva qui il percorso normale, quindi tentiamo l'icona Win32.
+            SHFILEINFOW fi{};
+            HICON icon = SHGetFileInfoW(percorso.c_str(), 0, &fi, sizeof(fi), SHGFI_ICON | SHGFI_LARGEICON) ? fi.hIcon : nullptr;
+            if (!icon) return false;
+            HDC scr = GetDC(nullptr), mem = CreateCompatibleDC(scr);
+            BITMAPINFO bi{};
+            bi.bmiHeader = {sizeof(BITMAPINFOHEADER), 64, -64, 1, 32, BI_RGB};
+            void* bits = nullptr;
+            HBITMAP dib = CreateDIBSection(scr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+            if (dib && mem && bits) {
+                HGDIOBJ vecchio = SelectObject(mem, dib);
+                DrawIconEx(mem, 0, 0, icon, 64, 64, 0, nullptr, DI_NORMAL);
+                GdiFlush();
+                w = h = 64;
+                px.assign((const UINT*)bits, (const UINT*)bits + (size_t)w * h);
+                SelectObject(mem, vecchio);
+                DeleteObject(dib);
+                DeleteDC(mem);
+                ReleaseDC(nullptr, scr);
+                DestroyIcon(icon);
+                bool alfa = false;
+                for (UINT p : px) if (p >> 24) { alfa = true; break; }
+                for (UINT& p : px) {
+                    const UINT a = alfa ? (p >> 24) : 255;
+                    p = (a << 24) | ((((p >> 16) & 255) * a / 255) << 16) | ((((p >> 8) & 255) * a / 255) << 8) | ((p & 255) * a / 255);
+                }
+                return true;
+            }
+            if (dib) DeleteObject(dib);
+            if (mem) DeleteDC(mem);
+            ReleaseDC(nullptr, scr);
+            DestroyIcon(icon);
+            return false;
+        }
         BITMAP bm{}; GetObject(hb, sizeof(bm), &bm);
         w = bm.bmWidth; h = bm.bmHeight;
         px.assign((size_t)w * h, 0);
