@@ -168,7 +168,9 @@ inline std::wstring exeDiProcesso(DWORD pid) {
 // Per loro, e per le sorgenti senza processo noto, il brano resta finche' non passa un silenzio lungo.
 inline bool eBrowser(const std::wstring& exeOAumid) {
     static const wchar_t* nomi[] = {L"chrome", L"msedge", L"firefox", L"brave", L"opera", L"vivaldi", L"thorium", L"librewolf"};
-    const std::wstring s = minuscolo(exeOAumid);
+    std::wstring s = minuscolo(exeOAumid);
+    const size_t sep = s.find_last_of(L"\\/");
+    if (sep != std::wstring::npos) s.erase(0, sep + 1);
     for (const wchar_t* n : nomi) if (s.find(n) != std::wstring::npos) return true;
     return false;
 }
@@ -190,7 +192,7 @@ inline bool branoDaAudio(Brano& b, DWORD preferito = 0) {
                 int k = 0; se->GetCount(&k);
                 // prima una sessione che suona davvero; se non c'e', va bene quella in pausa della
                 // stessa app (la sessione resta finche' l'app e' aperta: e' cosi' che il brano non sparisce)
-                for (int j = 0; j < k && !(trovato && migliore.suona); j++) {
+                for (int j = 0; j < k && !(trovato && migliore.suona && (!preferito || migliore.pid == preferito)); j++) {
                     IAudioSessionControl* sc = nullptr;
                     if (FAILED(se->GetSession(j, &sc)) || !sc) continue;
                     AudioSessionState st = AudioSessionStateExpired; sc->GetState(&st);
@@ -266,6 +268,7 @@ private:
     ULONGLONG ultimoVivo = 0;   // ultima volta che la sorgente e' stata vista viva (ms)
     ULONGLONG ultimoSuono = 0;  // ultima volta che ha suonato davvero (ms)
     ULONGLONG sparitoDa = 0;    // quando la sorgente e' sparita (coda di 8 s con l'ultimo brano)
+    std::wstring branoScaduto;  // chiave del brano browser gia' scaduto: non deve tornare per altri 10 min
 
     static constexpr const wchar_t* NS = L"Windows.Media.Control.GlobalSystemMediaTransportControlsSession";
 
@@ -376,9 +379,12 @@ private:
         }
         const ULONGLONG ora = GetTickCount64();
         if (b.c) ultimoVivo = ora;
-        // un brano nuovo (o un'altra app) riparte da adesso col silenzio: non eredita quello della sorgente di prima
-        if (b.c && (b.pid != brano.pid || b.aumid != brano.aumid || b.titolo != brano.titolo)) ultimoSuono = ora;
-        if (b.suona) ultimoSuono = ora;
+        const std::wstring chiaveOra = b.aumid + L"|" + b.titolo + L"|" + b.artista;
+        // un brano nuovo (o un'altra app) riparte da adesso col silenzio: non eredita quello della sorgente di prima.
+        // Se e' la stessa chiave gia' scaduta, invece, non azzerare il silenzio: il browser la tiene in pausa per ore.
+        if (!branoScaduto.empty() && chiaveOra != branoScaduto) branoScaduto.clear();
+        if (b.c && (b.pid != brano.pid || b.aumid != brano.aumid || b.titolo != brano.titolo) && chiaveOra != branoScaduto) ultimoSuono = ora;
+        if (b.suona) { ultimoSuono = ora; branoScaduto.clear(); }
         // Niente sessione e niente audio: se il processo della sorgente e' ancora aperto il brano resta
         // (in pausa si riprende dal dock). Sparisce quando il processo si chiude; i browser restano
         // aperti anche dopo la pagina, quindi per loro valgono 10 minuti dall'ultima volta vista viva.
@@ -395,6 +401,7 @@ private:
         // 10 minuti di silenzio il brano sparisce lo stesso
         if (b.c && !b.suona && ultimoSuono && ora - ultimoSuono > 600000 &&
             (b.pid ? eBrowser(b.exe) : eBrowser(b.aumid))) {
+            branoScaduto = chiaveOra;
             b = Brano{};
         }
         // sorgente sparita: il brano resta ancora 8 s (la testa del dock lo mostra), poi si toglie.

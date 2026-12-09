@@ -921,7 +921,7 @@ public:
         if (!forza && n == vuoleNascondersi && nI == vuoleNascondersiI) return;
         vuoleNascondersi = n; vuoleNascondersiI = nI; dirty = true;
         if (registro) { char b[360]; snprintf(b, 360, "a scomparsa: %s (primo piano %ls) %s", n ? "finestra a schermo intero" : "solo isola", c, perche); scrivi(b); }
-        if (nI) SetTimer(icone, TIMER_BORDO, 40, nullptr);
+        if (nI) SetTimer(icone, TIMER_BORDO, 80, nullptr);
         else KillTimer(icone, TIMER_BORDO);
         if (!n) { rivelato = false; fuoriDal = -1; }
         if (!nI) { rivelatoI = false; fuoriDalI = -1; }
@@ -1619,9 +1619,9 @@ private:
         if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&fdw)) || !fdw) return false;
         bool fontOk = true;   // un formato non creato: niente dock (lo usano tutti i disegni senza controlli)
         auto formato = [&](const wchar_t* font, DWRITE_FONT_WEIGHT peso, float px, IDWriteTextFormat** out) {
-            if (FAILED(fdw->CreateTextFormat(font, nullptr, peso, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px * dpi, L"it-it", out)) || !*out) {
+            if (FAILED(fdw->CreateTextFormat(font, nullptr, peso, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px * dpi, testi::locale(), out)) || !*out) {
                 // ripiego su Segoe UI (c'e' sempre): solo se manca anche quello il dock non parte
-                if (FAILED(fdw->CreateTextFormat(L"Segoe UI", nullptr, peso, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px * dpi, L"it-it", out)) || !*out) { fontOk = false; return; }
+                if (FAILED(fdw->CreateTextFormat(L"Segoe UI", nullptr, peso, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px * dpi, testi::locale(), out)) || !*out) { fontOk = false; return; }
             }
             testi::allinea(*out, DWRITE_TEXT_ALIGNMENT_CENTER);   // (in arabo da destra a sinistra, vedi testi.h)
             (*out)->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -3299,7 +3299,7 @@ private:
             HRGN rg = CreateRectRgnIndirect(&rd), ri = CreateRectRgnIndirect(&rs);
             CombineRgn(rg, rg, ri, RGN_OR); DeleteObject(ri);
             if (!IsRectEmpty(&re)) { HRGN rt = CreateRectRgnIndirect(&re); CombineRgn(rg, rg, rt, RGN_OR); DeleteObject(rt); }
-            SetWindowRgn(icone, rg, FALSE);
+            if (!SetWindowRgn(icone, rg, FALSE)) DeleteObject(rg);
         }
     }
 
@@ -3902,7 +3902,11 @@ private:
         }
         SYSTEMTIME st; GetLocalTime(&st);
         wchar_t b[96];
-        swprintf(b, 96, L"%02d:%02d", st.wHour, st.wMinute);
+        // Orario sempre a 12 ore, con AM/PM localizzato da Windows. Prima era sempre 24 ore.
+        if (!GetTimeFormatEx(testi::locale(), 0, &st, L"h:mm tt", b, 96)) {
+            int h12 = st.wHour % 12; if (!h12) h12 = 12;
+            swprintf(b, 96, L"%d:%02d", h12, st.wMinute);
+        }
         if (testoOra != b) {
             testoOra = b; cambiato = true;
             const wchar_t* loc = testi::locale();

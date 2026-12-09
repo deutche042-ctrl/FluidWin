@@ -1243,9 +1243,14 @@ static LONG distanzaMassima(const RECT& x, const RECT& y) {
 
 // Istante in cui il prossimo fotogramma composto arrivera' sullo schermo: le posizioni si calcolano su questo,
 // cosi' il movimento resta regolare anche se il nostro ciclo ha un ritardo
-static double tempoProssimoFotogramma() {
+static double tempoProssimoFotogramma(HWND riferimento = nullptr) {
     DWM_TIMING_INFO ti{}; ti.cbSize = sizeof(ti);
-    if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &ti)) && ti.qpcRefreshPeriod) {
+    bool letto = SUCCEEDED(DwmGetCompositionTimingInfo(riferimento, &ti)) && ti.qpcRefreshPeriod;
+    if (!letto && riferimento) {
+        ti = {}; ti.cbSize = sizeof(ti);
+        letto = SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &ti)) && ti.qpcRefreshPeriod;
+    }
+    if (letto) {
         const double periodo = ti.qpcRefreshPeriod / gFreq, adesso = ora();
         double vb = ti.qpcVBlank / gFreq;
         while (vb <= adesso) vb += periodo;
@@ -1257,7 +1262,7 @@ static double tempoProssimoFotogramma() {
 static Anim* nuovaAnim(HWND h, Tipo tipo, const RECT& da, const RECT& a, const InfoFinestra& info, BYTE opacita, bool miniatura = true) {
     Anim n;
     n.hwnd = h; n.tipo = tipo; n.da = da; n.a = a; n.attuale = da;
-    n.t0 = n.tFase = tempoProssimoFotogramma();
+    n.t0 = n.tFase = tempoProssimoFotogramma(h);
     n.ampiezza = (double)distanzaMassima(da, a);
     n.molla = tipo == Tipo::Ripristina ? MOLLA_RIPRISTINA : MOLLA_RIDUCI;
     n.sorgente = sorgenteDa(info);
@@ -3026,7 +3031,7 @@ static bool preparaCopia(HWND h, InfoFinestra& i) {
         // Presenta la stessa foto che andra' verso il dock prima che WS_EX_LAYERED cambi la superficie reale.
         // Una miniatura viva poteva perdere la superficie nello stesso fotogramma in cui la finestra cambiava stile.
         a->genio = true;
-        passo(tempoProssimoFotogramma());
+        passo(tempoProssimoFotogramma(h));
         if (!gGenio.visibile || gGenio.perso || FAILED(DwmFlush()) || !animDi(h)) {
             annullaAnimDi(h); liberaFoto(h); return false;
         }
@@ -3099,7 +3104,7 @@ static bool riduciDallaFotoDelClic(HWND h) {
     if (!a) { rendiVisibileFinestra(h); liberaFotoClic(); return false; }
     liberaFoto(h);
     gFoto[h] = gFotoClic.foto; gFotoClic.foto = {}; gFotoClic.h = nullptr;   // (la foto passa al genio)
-    a->fase = 0; a->genio = true; a->fotogrammiGenio = 0; a->t0 = tempoProssimoFotogramma();
+    a->fase = 0; a->genio = true; a->fotogrammiGenio = 0; a->t0 = tempoProssimoFotogramma(a->hwnd);
     logf("riduci %p genio dalla foto del clic, bersaglio %ld,%ld-%ld,%ld", h, ic.left, ic.top, ic.right, ic.bottom);
     if (gDockOk) SetTimer(gMessaggi, 2, 80, nullptr);
     return true;
@@ -3426,6 +3431,26 @@ static bool riduciDalDock(HWND h) {
     return true;
 }
 
+// Win+D con la barra di Windows nascosta: Explorer non passa da SC_MINIMIZE, quindi non c'e' una foto da
+// preparare e il genio non parte. Facciamo noi lo stesso giro del dock, dalla finestra piu' in alto in giu'.
+static void mostraDesktopFluidwin() {
+    if (!gDockOk) return;
+    static std::vector<HWND> ridotte;
+    static bool attivo = false;
+    if (attivo) {
+        for (HWND h : ridotte) if (IsWindow(h) && IsIconic(h)) PostMessageW(h, WM_SYSCOMMAND, SC_RESTORE, 0);
+        ridotte.clear(); attivo = false;
+        return;
+    }
+    ridotte.clear();
+    for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
+        if (!IsWindow(h) || !IsWindowVisible(h) || IsIconic(h) || !finestraApp(h)) continue;
+        if (!riduciDalDock(h)) PostMessageW(h, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+        ridotte.push_back(h);
+    }
+    attivo = !ridotte.empty();
+}
+
 static void suFineCattura(HWND figlia) {
     HWND h = GetAncestor(figlia, GA_ROOT);
     Anim* a = animDi(h);
@@ -3472,7 +3497,7 @@ static void suRiduci(HWND h) {
     if (a->genio) {
         // ripristino invertito: la foto riparte verso l'icona dal punto in cui era
         a->tipo = Tipo::Riduci; a->fase = 0; a->fotogrammiGenio = 0;
-        a->t0 = tempoProssimoFotogramma() - inversaRiduzione(a->pGenio) * DURATA_GENIO_RIDUCI;
+        a->t0 = tempoProssimoFotogramma(a->hwnd) - inversaRiduzione(a->pGenio) * DURATA_GENIO_RIDUCI;
         RECT ic; if (iconaBarra(h, ic)) a->a = ic;
         alfaFinestra(h, 0);
         logf("riduci %p genio invertito da p=%.2f", h, a->pGenio);
@@ -3482,7 +3507,7 @@ static void suRiduci(HWND h) {
     // la copia e' gia' sopra la finestra: da qui va verso la barra
     a->tipo = Tipo::Riduci; a->fase = 0;
     a->da = a->attuale = a->a;
-    a->t0 = tempoProssimoFotogramma();
+    a->t0 = tempoProssimoFotogramma(a->hwnd);
     RECT ic;
     if (gGenioOk && gFoto.count(h) && iconaBarra(h, ic)) {
         a->genio = true; a->a = ic; a->fotogrammiGenio = 0;
@@ -3525,7 +3550,7 @@ static void suRipristina(HWND h) {
         Anim n;
         n.hwnd = h; n.tipo = Tipo::Ripristina; n.genio = true;
         n.da = i->visibile; n.a = ic; n.pGenio = pDa;
-        n.t0 = n.tFase = tempoProssimoFotogramma() - inversaRipristino(pDa) * DURATA_GENIO_RIPRISTINA;
+        n.t0 = n.tFase = tempoProssimoFotogramma(h) - inversaRipristino(pDa) * DURATA_GENIO_RIPRISTINA;
         n.catturaGenio = std::make_shared<viva::Cattura>();
         viva::avviaInSottofondo(n.catturaGenio, gGenio.dispositivo(), h);
         gAnim.push_back(n);
@@ -3627,7 +3652,7 @@ static void avviaZoom(HWND h, InfoFinestra& i) {
         p->zoomAtteso = false; p->fase = 0; p->passiZ = 0; p->fotogrammiGenio = 0;
         p->a = i.visibile;   // (p->da e' il rettangolo alla pressione)
         p->zoomMolla = p->zoomAllaPressione != i.zoom;
-        p->t0 = p->tFase = tempoProssimoFotogramma();
+        p->t0 = p->tFase = tempoProssimoFotogramma(h);
         p->ampiezza = (double)distanzaMassima(p->da, i.visibile);
         logf("ingrandimento animato %p (%s, preparato)", h, i.zoom ? "ingrandita" : "ripristinata");
         return;
@@ -3892,6 +3917,7 @@ static HHOOK gHookMouse = nullptr;
 static const UINT WM_SINISTRO = WM_APP + 40;
 static const UINT WM_ZOOM_TASTO = WM_APP + 41;   // Win+Su/Giu trattenuto (wParam comando, lParam finestra)
 static const UINT WM_DOCK_NUMERO = WM_APP + 74;  // Win+1..9/0 (wParam: 1..10), #50
+static const UINT WM_DESKTOP = WM_APP + 75;     // Win+D: mostra il desktop passando dal genio
 static UINT_PTR gTimerTr = 0;   // (thread del gancio) scadenza dei trattenuti
 static LRESULT CALLBACK suMouse(int code, WPARAM w, LPARAM l) {
     if (code == HC_ACTION && gWinGiu.load(std::memory_order_relaxed)) {
@@ -4173,6 +4199,14 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
                     return 1;
                 }
             }
+            // Win+D: con la barra nascosta Explorer non riduce le finestre una per una; le animiamo noi.
+            if (gWinGiu && giu && k->vkCode == 'D' && viva && gLauncherTasto &&
+                !(GetAsyncKeyState(VK_SHIFT) & 0x8000) && !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000)) {
+                gFrecciaPresa = k->vkCode;
+                gWinConAltro = true; gWinMaschera = true;
+                PostMessageW(gMessaggi, WM_DESKTOP, 0, 0);
+                return 1;
+            }
             // Win+1..9 e Win+0: le app del dock (#50). Con la barra di Windows nascosta Explorer non fa niente, quindi li
             // fa il dock; il numero non arriva a Windows e al rilascio di Win va la maschera. (Con Maiusc, Ctrl o Alt
             // restano a Windows; senza dock o con un gioco a schermo intero la barra e' di Windows: gLauncherTasto)
@@ -4402,6 +4436,11 @@ static void applicaImpostazioni() {
         raggio::stile() = v.angoli;
         raggio::riapplica();
         if (gDockOk) gDock.impostaAngoli();
+        for (HWND h : raggio::registrate()) {
+            if (!IsWindow(h) || !GetPropW(h, raggio::PROP_ANGOLI)) continue;
+            const float dpi = vetro::dpiMonitor(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST));
+            vetro::angoli10(h, raggio::vetro() * dpi);
+        }
         logf("angoli: %s", v.angoli == 0 ? "arrotondati" : v.angoli == 1 ? "poco arrotondati" : "squadrati");
     }
     if (gDockOk) { gDock.impostaAutoNascondi(v.dockAuto); gDock.impostaSpazio(v.dockSpazio); gDock.impostaAltriSchermi(v.dockSchermi); gDock.impostaAnteprime(v.dockAnteprime); gDock.impostaAI(v.dockAI); gDock.impostaAINascondiCLI(v.aiNascondiCLI); gDock.impostaLogi(v.dockLogi); gDock.impostaLogiAnimCarica(v.logiAnimCarica); gDock.impostaLogiGlowColore(v.logiGlowColore);
@@ -4543,6 +4582,7 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
         logf("Win+%d: app %d del dock %s", (int)w % 10, (int)w, ok ? "aperta" : "assente");
         return 0;
     }
+    if (m == WM_DESKTOP) { mostraDesktopFluidwin(); return 0; }
     if (m == WM_AFFIANCA_TASTO) { if (w == 2) riquadroDaTastiera((HWND)l); else suAffiancaTasto(w != 0, (HWND)l); return 0; }
     if (m == WM_AGGIORNA) { suAggiorna(w, l); return 0; }
     switch (m) {
@@ -5237,7 +5277,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // banner di FluidWin spenti: quelli di Windows tornano com'erano anche se l'ultima chiusura e' stata brusca
     // (FluidWin e guardiano chiusi insieme, per esempio togliendo la corrente)
     if (!impostazioni::valori().banner) if (const int restano = banner::ripristinaBannerWindows()) logf("banner di Windows: %s %d", restano < 0 ? "chiave delle copie non apribile, niente ripristinato" : "copie non ripristinate (restano):", restano);   // opzione spenta: banner di Windows come prima
-    SetTimer(gMessaggi, 7, 60, nullptr);   // angolo della panoramica
+    SetTimer(gMessaggi, 7, 90, nullptr);   // angolo della panoramica (2 colpi = ~180 ms)
     // aggiornamenti: via il FluidWin.exe di prima (se si viene da un aggiornamento), controllo tra 15 s (non rallenta
     // l'avvio; con l'opzione spenta non si va in rete)
     aggiorna::dettagli::registro() = [](const char* s) { logf("%s", s); };

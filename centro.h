@@ -3599,8 +3599,8 @@ void Motore::menuAppSfondo(const AppSfondo& a, POINT pt, HWND prop) {
     std::vector<DWORD> pidPrima;
     for (HWND h : fin) { DWORD p = 0; GetWindowThreadProcessId(h, &p); pidPrima.push_back(p); }
     const UINT s = menu::mostra(voci, pt, prop, true);   // il pannello e' in fondo: il menu sale
-    if (s >= 1000 && s - 1000 < (int)comandi.size()) { jumplist::avvia(*comandi[s - 1000]); return; }
-    if (s >= 100 && s - 100 < (int)fin.size() && IsWindow(fin[s - 100])) {
+    if (s >= 1000 && (size_t)(s - 1000) < comandi.size()) { jumplist::avvia(*comandi[s - 1000]); return; }
+    if (s >= 100 && (size_t)(s - 100) < fin.size() && IsWindow(fin[s - 100])) {
         ShowWindowAsync(fin[s - 100], IsIconic(fin[s - 100]) ? SW_RESTORE : SW_SHOW);
         SetForegroundWindow(fin[s - 100]);
     }
