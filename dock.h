@@ -5476,6 +5476,18 @@ private:
     // aperte; senza finestre (app chiusa nell'area di notifica) la si riapre come farebbe Windows. Dei browser si porta
     // davanti la finestra, non la scheda che suona: Windows non dice quale sia
 public:
+    // Win+1..9 e Win+0 (#50): con la barra di Windows nascosta Explorer li ignora (misurato: Win+1 apre Esplora file
+    // con la barra visibile, niente con la barra nascosta). Li fa il dock, come la barra: l'app numero n (fissate e
+    // aperte, nell'ordine del dock, senza App, pila, cestino e centro di controllo), con lo stesso effetto del clic
+    bool apriNumero(int n) {
+        int k = 0;
+        for (size_t i = 0; i < voci.size(); i++) {
+            if (voci[i].uscente || (!voci[i].avvio.empty() && voci[i].avvio[0] == L'*')) continue;
+            if (++k == n) { clic((int)i); return true; }
+        }
+        return false;
+    }
+
     void apriAppMusica(const std::wstring& aumidMusica) {
         if (aumidMusica.empty()) return;
         const std::wstring a = minuscolo(aumidMusica);
