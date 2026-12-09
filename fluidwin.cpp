@@ -3891,6 +3891,7 @@ static HHOOK gHookMouse = nullptr;
 // resta quello vero). Mai con i tasti scambiati (SendInput li rimanderebbe scambiati) ne' con FluidWin bloccato
 static const UINT WM_SINISTRO = WM_APP + 40;
 static const UINT WM_ZOOM_TASTO = WM_APP + 41;   // Win+Su/Giu trattenuto (wParam comando, lParam finestra)
+static const UINT WM_DOCK_NUMERO = WM_APP + 74;  // Win+1..9/0 (wParam: 1..10), #50
 static UINT_PTR gTimerTr = 0;   // (thread del gancio) scadenza dei trattenuti
 static LRESULT CALLBACK suMouse(int code, WPARAM w, LPARAM l) {
     if (code == HC_ACTION && gWinGiu.load(std::memory_order_relaxed)) {
@@ -4080,6 +4081,15 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
         const bool win = k->vkCode == VK_LWIN || k->vkCode == VK_RWIN;
         const bool giu = w == WM_KEYDOWN || w == WM_SYSKEYDOWN;
         const bool viva = uiViva();
+        // cifre giu' (riga dei numeri): una ripetizione automatica non e' una nuova pressione. Senza, la ripetizione
+        // di un numero lasciato a Windows diventava Win+numero appena si liberava l'altro (R20261205-201314-S2)
+        static unsigned cifreGiu = 0;   // (solo il thread del gancio)
+        bool cifraRipetuta = false;
+        if (k->vkCode >= '0' && k->vkCode <= '9') {
+            const unsigned b = 1u << (k->vkCode - '0');
+            cifraRipetuta = giu && (cifreGiu & b);
+            if (giu) cifreGiu |= b; else cifreGiu &= ~b;
+        }
         // (i tasti mandati da programmi non si toccano: anche quelli che FluidWin rimanda. Solo con --log le prove
         // automatiche di sviluppo\prove possono mandarne di "veri", con la firma FIRMA_PROVA_TASTI)
         if (!(k->flags & LLKHF_INJECTED) || (gLog && k->dwExtraInfo == FIRMA_PROVA_TASTI)) {
@@ -4162,6 +4172,18 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
                     PostMessageW(gMessaggi, WM_AFFIANCA_TASTO, 2, (LPARAM)f);
                     return 1;
                 }
+            }
+            // Win+1..9 e Win+0: le app del dock (#50). Con la barra di Windows nascosta Explorer non fa niente, quindi li
+            // fa il dock; il numero non arriva a Windows e al rilascio di Win va la maschera. (Con Maiusc, Ctrl o Alt
+            // restano a Windows; senza dock o con un gioco a schermo intero la barra e' di Windows: gLauncherTasto)
+            // (solo se nessun altro tasto e' gia' trattenuto: gFrecciaPresa ne tiene uno, e un secondo numero premuto
+            // insieme al primo ne avrebbe perso il rilascio, R20261205-200918-S1; quel secondo numero va a Windows)
+            if (gWinGiu && giu && !cifraRipetuta && !gFrecciaPresa && k->vkCode >= '0' && k->vkCode <= '9' && viva && gLauncherTasto &&
+                !(GetAsyncKeyState(VK_SHIFT) & 0x8000) && !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000)) {
+                gFrecciaPresa = k->vkCode;   // (ripetizioni e rilascio del numero restano qui)
+                gWinConAltro = true; gWinMaschera = true;
+                PostMessageW(gMessaggi, WM_DOCK_NUMERO, k->vkCode == '0' ? 10 : k->vkCode - '0', 0);
+                return 1;
             }
             // Win+Sinistra/Destra con l'affiancamento di FluidWin: li fa lui (vedi suAffiancaTasto), Windows non li vede
             if (gWinGiu && giu && (k->vkCode == VK_LEFT || k->vkCode == VK_RIGHT) && viva &&
@@ -4516,6 +4538,11 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_STILE_TOLTO) { stileTolto((HWND)w, l != 0); return 0; }
     if (m == WM_SINISTRO) { suSinistro(w, POINT{GET_X_LPARAM(l), GET_Y_LPARAM(l)}); return 0; }
     if (m == WM_ZOOM_TASTO) { suZoomTasto((UINT)w, (HWND)l); return 0; }
+    if (m == WM_DOCK_NUMERO) {
+        const bool ok = gDockOk && gDock.apriNumero((int)w);
+        logf("Win+%d: app %d del dock %s", (int)w % 10, (int)w, ok ? "aperta" : "assente");
+        return 0;
+    }
     if (m == WM_AFFIANCA_TASTO) { if (w == 2) riquadroDaTastiera((HWND)l); else suAffiancaTasto(w != 0, (HWND)l); return 0; }
     if (m == WM_AGGIORNA) { suAggiorna(w, l); return 0; }
     switch (m) {
