@@ -261,6 +261,7 @@ private:
     int scena = ORA, scenaPrima = ORA;
     double tScena = 0, tPrec = 0;
     bool animando = false;
+    UINT cadenzaNotch = 120;
     D2D1_MATRIX_3X2_F base = D2D1::Matrix3x2F::Identity();   // a scomparsa: la salita sopra il bordo (contenuti)
     float alfa = 1;   // alfa della finestra (sempre piena: UpdateLayeredWindow la usa a ogni fotogramma)
 
@@ -310,7 +311,8 @@ private:
         if (si == visibile) return;
         visibile = si;
         if (si) {
-            KillTimer(fin, 2); SetTimer(fin, 2, 50, nullptr);   // mouse, musica, scadenze
+            KillTimer(fin, 2); SetTimer(fin, 2, 120, nullptr);   // mouse, musica, scadenze (50 solo quando serve)
+            cadenzaNotch = 120;
             sincronizzaSegni();   // (cambiati mentre era nascosto: controlla non girava)
             bersagli(true); ridisegna();
             ShowWindow(fin, SW_SHOWNOACTIVATE);
@@ -577,6 +579,9 @@ private:
         else if (brano.suona && (scena == MUSICA || scena == APERTO) && !animando && salita() < 0.5) ridisegnaBarrette();
         // ogni 2 s di nuovo in cima (un'app sempre in primo piano aperta dopo poteva coprirlo)
         if (GetTickCount64() - tCima > 2000) { tCima = GetTickCount64(); SetWindowPos(fin, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+        const bool veloce = dentro || sopra || notificaAttiva || brano.suona || animando || scena != ORA;
+        const UINT cadenza = veloce ? 50 : 120;
+        if (cadenza != cadenzaNotch) { cadenzaNotch = cadenza; SetTimer(fin, 2, cadenza, nullptr); }
     }
 
     // ---- disposizione dei contenuti (coordinate della finestra) ----
@@ -826,7 +831,7 @@ private:
         fOra = fGiorno = fTitolo = fPiccolo = fTesto = fNumero = fGrande = fEnorme = nullptr;
         const float d = dpi;
         auto crea = [&](const wchar_t* fam, DWRITE_FONT_WEIGHT p, float px, IDWriteTextFormat** f, bool taglia, DWRITE_TEXT_ALIGNMENT al = DWRITE_TEXT_ALIGNMENT_LEADING) {
-            if (FAILED(fdw->CreateTextFormat(fam, nullptr, p, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px * d, L"it-it", f)) || !*f) return;
+            if (FAILED(fdw->CreateTextFormat(fam, nullptr, p, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px * d, testi::locale(), f)) || !*f) return;
             testi::allinea(*f, al); (*f)->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); (*f)->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             if (taglia) {   // testo troppo lungo: finisce con "…"
                 IDWriteInlineObject* e = nullptr; fdw->CreateEllipsisTrimmingSign(*f, &e);
@@ -1839,6 +1844,13 @@ private:
         }
         switch (m) {
             case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+            case WM_NCHITTEST: {
+                if (!n || !n->cliccabileOra) return HTTRANSPARENT;
+                POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+                RECT c = n->corpo();
+                InflateRect(&c, 4 * (int)n->dpi, 4 * (int)n->dpi);
+                return PtInRect(&c, p) ? HTCLIENT : HTTRANSPARENT;
+            }
             case WM_TIMER: if (n && w == 2) n->controlla(); return 0;
             case WM_LBUTTONDOWN: if (n) {
                 n->premutoX = (short)LOWORD(l); n->premutoY = (short)HIWORD(l) - (int)n->scesa(n->scena);

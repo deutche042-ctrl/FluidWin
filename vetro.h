@@ -64,7 +64,7 @@ inline void angoli10(HWND h, float raggioPx) {
     if (w < 2 || hh < 2) return;
     const int r = (int)std::lround(std::clamp(raggioPx, 0.0f, std::min(w, hh) / 2.0f));
     HRGN reg = CreateRoundRectRgn(0, 0, w + 1, hh + 1, r * 2, r * 2);
-    if (reg) SetWindowRgn(h, reg, FALSE);   // la regione passa al sistema; niente ridisegno forzato (animazioni fluide)
+    if (reg && !SetWindowRgn(h, reg, FALSE)) DeleteObject(reg);   // la regione passa al sistema; niente ridisegno forzato
 }
 
 // Inter se c'e' (il font di sistema scelto per FluidWin), altrimenti quello di Windows 11
@@ -168,8 +168,9 @@ public:
     void posiziona(int x, int y, int w, int h, HWND dopo = HWND_TOPMOST, UINT extra = 0) {
         SetWindowPos(fin, dopo, x, y, w, h, SWP_NOACTIVATE | extra);
         const HMONITOR mon = MonitorFromWindow(fin, MONITOR_DEFAULTTONEAREST);
+        const float dpiPrima = dpi;
         dpi = dpiMonitor(mon);
-        if (w != W || h != H || !rt) {
+        if (w != W || h != H || !rt || std::fabs(dpi - dpiPrima) > 0.001f) {
             W = w; H = h;
             if (senzaBackdropDwm()) angoli10(fin, raggio());   // Windows 10: angoli con la regione (DWM non li fa)
             if (rt) static_cast<ID2D1HwndRenderTarget*>(rt)->Resize(D2D1::SizeU(W, H));
@@ -182,7 +183,7 @@ public:
     IDWriteTextFormat* formato(float pt, DWRITE_FONT_WEIGHT peso = DWRITE_FONT_WEIGHT_NORMAL,
                                DWRITE_TEXT_ALIGNMENT al = DWRITE_TEXT_ALIGNMENT_LEADING, bool aCapo = false) {
         IDWriteTextFormat* f = nullptr;
-        fdw->CreateTextFormat(fam, nullptr, peso, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, pt, L"it-it", &f);
+        fdw->CreateTextFormat(fam, nullptr, peso, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, pt, testi::locale(), &f);
         if (!f) return nullptr;
         testi::allinea(f, al);   // (in arabo da destra a sinistra, vedi testi.h)
         f->SetParagraphAlignment(aCapo ? DWRITE_PARAGRAPH_ALIGNMENT_NEAR : DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -312,9 +313,11 @@ private:
         for (;;) {
             EnterCriticalSection(&b->cs);
             const bool vuoto = b->el.empty();
+            HWND riferimento = nullptr;
             for (size_t i = 0; i < b->el.size();) {
                 Iscritto& x = b->el[i];
                 if (!IsWindow(x.h)) { b->el.erase(b->el.begin() + i); continue; }
+                if (!riferimento) riferimento = x.h;
                 if (!x.inViaggio && PostMessageW(x.h, b->msg, x.id, 0)) x.inViaggio = 1;
                 i++;
             }
@@ -323,7 +326,7 @@ private:
             // un fotogramma dello schermo (frequenza letta ogni volta: puo' cambiare)
             double periodo = 1.0 / 60;
             DWM_TIMING_INFO ti{}; ti.cbSize = sizeof(ti);
-            if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &ti)) && ti.rateRefresh.uiNumerator && ti.rateRefresh.uiDenominator)
+            if (SUCCEEDED(DwmGetCompositionTimingInfo(riferimento, &ti)) && ti.rateRefresh.uiNumerator && ti.rateRefresh.uiDenominator)
                 periodo = std::clamp((double)ti.rateRefresh.uiDenominator / ti.rateRefresh.uiNumerator, 1.0 / 360, 1.0 / 30);
             LARGE_INTEGER dt; dt.QuadPart = -(LONGLONG)(periodo * 1e7);   // unita' da 100 ns, negativo = relativo
             if (b->timer && SetWaitableTimer(b->timer, &dt, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(b->timer, 100);

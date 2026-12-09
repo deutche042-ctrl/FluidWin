@@ -156,7 +156,9 @@ public:
         wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT { return m == WM_CLOSE ? 0 : DefWindowProcW(h, m, w, l); };   // mai distrutta da WM_CLOSE
         RegisterClassW(&wc);
         origine = {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)};
-        W = GetSystemMetrics(SM_CXVIRTUALSCREEN); H = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        // L'overlay resta 1x1 finche' non c'e' una vera animazione: il virtual screen completo viene allocato
+        // solo al primo mostra(true), non all'avvio.
+        W = H = 1;
         finestra = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
                                    WS_EX_TRANSPARENT | WS_EX_LAYERED,
                                    wc.lpszClassName, L"", WS_POPUP, -32000, -32000, 1, 1, nullptr, nullptr, inst, nullptr);
@@ -355,14 +357,35 @@ public:
         if (si == visibile) return;
         visibile = si;
         // sotto al dock (se c'e'): la finestra che si riduce gli passa dietro e sparisce sotto il suo vetro
-        if (si) SetWindowPos(finestra, sotto ? sotto : HWND_TOPMOST, origine.x, origine.y, W, H, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        else SetWindowPos(finestra, nullptr, -32000, -32000, 1, 1, SWP_NOACTIVATE | SWP_NOZORDER);
+        if (si) {
+            aggiornaSchermo();
+            SetWindowPos(finestra, sotto ? sotto : HWND_TOPMOST, origine.x, origine.y, W, H, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        } else {
+            SetWindowPos(finestra, nullptr, -32000, -32000, 1, 1, SWP_NOACTIVATE | SWP_NOZORDER);
+            rimpicciolisci();
+        }
+    }
+
+    void rimpicciolisci() {
+        if (!sc || (W == 1 && H == 1)) return;
+        ctx->OMSetRenderTargets(0, nullptr, nullptr);
+        if (rtv) { rtv->Release(); rtv = nullptr; }
+        ctx->Flush();
+        if (SUCCEEDED(sc->ResizeBuffers(0, 1, 1, DXGI_FORMAT_UNKNOWN, 0))) { W = H = 1; }
+        if (!rtv && sc) {
+            ID3D11Texture2D* bb = nullptr;
+            if (SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb) {
+                if (FAILED(dev->CreateRenderTargetView(bb, nullptr, &rtv))) rtv = nullptr;
+                bb->Release();
+            }
+        }
     }
 
     // Schermi cambiati (risoluzione, monitor collegato o tolto, rotazione): l'overlay torna a coprire tutto lo schermo
     // virtuale, con una superficie della misura nuova (prima restava quella vecchia e il genio usciva deformato)
     void aggiornaSchermo() {
         origine = {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)};
+        if (!visibile) { rimpicciolisci(); return; }
         const int w = GetSystemMetrics(SM_CXVIRTUALSCREEN), hh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
         if ((w != W || hh != H) && sc && w > 0 && hh > 0) {
             ctx->OMSetRenderTargets(0, nullptr, nullptr);
