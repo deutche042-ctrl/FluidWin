@@ -3439,24 +3439,33 @@ static void mostraDesktopFluidwin() {
     static std::vector<Ridotta> ridotte;
     static bool attivo = false;
     if (attivo) {
-        for (const Ridotta& r : ridotte) {
+        for (auto it = ridotte.rbegin(); it != ridotte.rend(); ++it) {
+            const Ridotta& r = *it;
             if (!IsWindow(r.h)) continue;
             wchar_t c[64] = L""; DWORD pid = 0;
             GetWindowThreadProcessId(r.h, &pid); GetClassNameW(r.h, c, 64);
-            if (pid == r.pid && c == r.classe) PostMessageW(r.h, WM_SYSCOMMAND, SC_RESTORE, 0);
+            if (pid == r.pid && c == r.classe && IsIconic(r.h)) PostMessageW(r.h, WM_SYSCOMMAND, SC_RESTORE, 0);
         }
         ridotte.clear(); attivo = false;
         return;
     }
     ridotte.clear();
+    std::vector<Ridotta> candidate;
     for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
         if (!IsWindow(h) || !IsWindowVisible(h) || IsIconic(h) || !finestraApp(h)) continue;
         DWORD cl = 0;
         if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cl, sizeof(cl))) && cl) continue;
         wchar_t c[64] = L""; DWORD pid = 0;
         GetWindowThreadProcessId(h, &pid); GetClassNameW(h, c, 64);
-        if (!riduciDalDock(h)) PostMessageW(h, WM_SYSCOMMAND, SC_MINIMIZE, 0);
-        ridotte.push_back({h, pid, c});
+        candidate.push_back({h, pid, c});
+    }
+    for (const Ridotta& r : candidate) {
+        if (!IsWindow(r.h)) continue;
+        wchar_t c[64] = L""; DWORD pid = 0;
+        GetWindowThreadProcessId(r.h, &pid); GetClassNameW(r.h, c, 64);
+        if (pid != r.pid || c != r.classe) continue;
+        if (!riduciDalDock(r.h)) PostMessageW(r.h, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+        ridotte.push_back(r);
     }
     attivo = !ridotte.empty();
 }
