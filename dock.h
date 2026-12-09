@@ -167,6 +167,47 @@ struct Voce {
 
 static std::wstring minuscolo(std::wstring s) { for (auto& c : s) c = (wchar_t)towlower(c); return s; }
 
+// Il percorso con le maiuscole che ha sul disco (un FindFirstFileW per ogni parte, senza seguire i collegamenti come
+// farebbe GetFinalPathNameByHandle). Serve per le app aperte da FluidWin: G-Helper (#39) mostra la sua finestra
+// all'avvio solo se la cartella di lavoro e' uguale a quella del suo exe, maiuscole comprese, e i percorsi del dock e
+// di "In background" sono in minuscolo. Solo dischi locali: su un'unita' di rete FindFirstFileW puo' aspettare secondi.
+// Tutto o niente: una parte che non si trova (o con caratteri jolly) restituisce il percorso com'era, e cosi' un
+// risultato che arriverebbe a MAX_PATH (un nome 8.3 si allunga nel suo nome vero: prima di questo controllo poteva
+// diventare una cartella di lavoro inutilizzabile, R20261128-173928-S2). Davanti a un collegamento simbolico o una
+// giunzione ci si ferma e il resto resta com'era: dietro puo' esserci una condivisione di rete (R20261128-173928-S1)
+static std::wstring percorsoVero(const std::wstring& p) {
+    if (p.size() < 4 || p.size() >= MAX_PATH || p[1] != L':' || p[2] != L'\\' || p.find_first_of(L"*?") != std::wstring::npos) return p;
+    const wchar_t radice[4] = {(wchar_t)towupper(p[0]), L':', L'\\', 0};
+    const UINT tipo = GetDriveTypeW(radice);
+    if (tipo != DRIVE_FIXED && tipo != DRIVE_REMOVABLE && tipo != DRIVE_RAMDISK) return p;
+    std::wstring r(radice, 2);
+    for (size_t i = 3; i < p.size();) {
+        size_t j = p.find(L'\\', i);
+        if (j == std::wstring::npos) j = p.size();
+        const std::wstring parte = p.substr(i, j - i);
+        std::wstring cerca = r; cerca += L'\\'; cerca += parte;
+        WIN32_FIND_DATAW fd;
+        HANDLE h = parte.empty() || parte == L"." || parte == L".." ? INVALID_HANDLE_VALUE : FindFirstFileW(cerca.c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) return p;
+        FindClose(h);
+        r += L'\\'; r += fd.cFileName;
+        if (r.size() >= MAX_PATH) return p;
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && j < p.size()) {
+            r += p.substr(j);
+            return r.size() < MAX_PATH ? r : p;
+        }
+        i = j + 1;
+    }
+    return r;
+}
+
+// la cartella di un file ("C:\x.exe" -> "C:\", non "C:", che per Windows e' la cartella corrente di quel disco)
+static std::wstring cartellaDi(const std::wstring& file) {
+    const size_t k = file.find_last_of(L'\\');
+    if (k == std::wstring::npos || file.rfind(L"shell:", 0) == 0) return L"";
+    return file.substr(0, k == 2 && file[1] == L':' ? 3 : k);
+}
+
 // Collegamento di Squirrel: prima = "<cartella>\app-", dopo = "\x.exe". Due forme:
 //  - "<cartella>\update.exe" con argomenti "--processStart X.exe" (installazioni piu' vecchie);
 //  - "<cartella>\X.exe", un piccolo lanciatore accanto a update.exe che avvia app-<versione>\X.exe (Discord oggi; il
@@ -1755,6 +1796,20 @@ private:
     // (il collegamento e il pacchetto li hanno gia', R20261121-230321-S3)
     static const wchar_t* argomentiDaAprire(const Voce& v) {
         return v.pacchetto.empty() && !v.ripiego.empty() && !v.argomenti.empty() ? v.argomenti.c_str() : nullptr;
+    }
+    // ... e da quale cartella: quella dell'exe, con le maiuscole vere. Prima non se ne passava nessuna e l'app ereditava
+    // quella di FluidWin (System32 se avviato con Windows): G-Helper partiva senza finestra e chiudeva quella gia' aperta
+    // (#39). Un collegamento con una cartella sua tiene la sua: ShellExecute usa questa solo se manca (provato con
+    // sviluppo\prove\finto_ghelper.cpp). I pacchetti dello Store non ne hanno bisogno
+    static std::wstring cartellaDaAprire(const Voce& v) {
+        if (!v.pacchetto.empty()) return L"";
+        return cartellaDi(percorsoVero(!v.ripiego.empty() ? v.ripiego : v.exe));
+    }
+    // apre la voce: il collegamento, il pacchetto o l'exe (con le maiuscole vere anche lui: aperto da un percorso in
+    // minuscolo, l'exe vede la sua cartella con maiuscole diverse da quella di lavoro, provato come sopra)
+    static void apriVoce(const Voce& v) {
+        const std::wstring cartella = cartellaDaAprire(v);
+        ShellExecuteW(nullptr, L"open", percorsoVero(daAprire(v)).c_str(), argomentiDaAprire(v), cartella.empty() ? nullptr : cartella.c_str(), SW_SHOWNORMAL);
     }
     // la voce trascinata, senza ambiguita': le aggiunte per collegamento (due collegamenti allo stesso exe, per esempio
     // due profili di un browser, sono due icone: con chiave() si ritrovava l'ultima, R20261120-013029-S1); le altre per
@@ -5435,7 +5490,7 @@ private:
         if (v.avvio == AVVIO_CESTINO) { ShellExecuteW(nullptr, L"open", L"shell:RecycleBinFolder", nullptr, nullptr, SW_SHOWNORMAL); return; }
         if (v.finestre.empty()) {
             segnaLancio(v);   // la sua prima finestra uscira' dall'icona col genio
-            ShellExecuteW(nullptr, L"open", daAprire(v).c_str(), argomentiDaAprire(v), nullptr, SW_SHOWNORMAL);
+            apriVoce(v);
             v.rimbalzoT0 = ultimoT;   // rimbalza finche' l'app non si apre
             appDaAggiornare = true;
             return;
@@ -5963,7 +6018,7 @@ private:
         }
         if (s == 1) {
             // (stessa scelta del clic normale: collegamento Store vecchio -> il pacchetto, R20261121-001416-S15)
-            segnaLancio(v); ShellExecuteW(nullptr, L"open", daAprire(v).c_str(), argomentiDaAprire(v), nullptr, SW_SHOWNORMAL);
+            segnaLancio(v); apriVoce(v);
             for (auto& x : this->voci) if (!x.uscente && chiave(x) == chiave(v)) x.rimbalzoT0 = ultimoT;   // la voce di adesso
             dirty = true;
         }

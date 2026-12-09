@@ -3334,7 +3334,7 @@ inline auto Motore::elencaAppSfondo() -> std::vector<AppSfondo> {
             else if (exe.find(L"securityhealthsystray") != std::wstring::npos) a.avvio = L"windowsdefender:";
             else if (exe.rfind(dirWin, 0) == 0) a.avvio = L"";                    // componenti di Windows: pannello nativo
             else if (exe.find(L"\\windowsapps\\") != std::wstring::npos) a.avvio = avvioPacchetto(exe);
-            else a.avvio = exe;
+            else a.avvio = percorsoVero(exe);   // (le maiuscole vere: G-Helper le confronta, #39; qui siamo nel thread)
             nuove.push_back(std::move(a));
         }
         RegCloseKey(k);
@@ -3626,8 +3626,7 @@ inline auto Motore::apriAppSfondo(const AppSfondo& a) -> void {
     } else if (mostraFinestraNascosta(a.exe)) {
         // niente da lanciare: la finestra dell'app c'era ed e' stata mostrata
     } else {
-        const std::wstring dir = a.avvio.find(L'\\') != std::wstring::npos && a.avvio.rfind(L"shell:", 0) != 0
-                                 ? a.avvio.substr(0, a.avvio.find_last_of(L'\\')) : L"";
+        const std::wstring dir = cartellaDi(a.avvio);
         ShellExecuteW(nullptr, L"open", a.avvio.c_str(), nullptr, dir.empty() ? nullptr : dir.c_str(), SW_SHOWNORMAL);
     }
 }
