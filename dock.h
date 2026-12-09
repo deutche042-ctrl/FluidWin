@@ -98,8 +98,11 @@ static void togliAppbarRimasta() {
     // solo se quell'HWND non c'e' piu' o e' ancora il dock: un numero riusato da un'altra finestra (magari la barra di
     // un altro programma) non va toccato
     wchar_t c[64] = L"";
-    if (!IsWindow(ab.hWnd) || (GetClassNameW(ab.hWnd, c, 64) && !wcscmp(c, L"FluidWin.DockIcone"))) SHAppBarMessage(ABM_REMOVE, &ab);
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, CHIAVE_APPBAR, L"Appbar");
+    const bool sparito = !IsWindow(ab.hWnd);
+    const bool nostro = !sparito && GetClassNameW(ab.hWnd, c, 64) && !wcscmp(c, L"FluidWin.DockIcone");
+    const bool rimosso = (sparito || nostro) && SHAppBarMessage(ABM_REMOVE, &ab) != FALSE;
+    if (rimosso || sparito)
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, CHIAVE_APPBAR, L"Appbar");
 }
 static const UINT_PTR TIMER_INVIO = 7;   // "icone nascoste": Invio poco dopo Win+B
 static const UINT_PTR TIMER_BORDO = 8;   // dock nascosto: controlla se il mouse arriva sul bordo in basso

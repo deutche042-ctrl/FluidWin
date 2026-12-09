@@ -512,8 +512,11 @@ static InfoFinestra* traccia(HWND h) {
 static void riaccendiTransizioniNative(HWND h, bool forza = false) {
     if (!GetPropW(h, PROP_TRANSIZ)) return;
     if (!forza && zoomAnimato() && gInfo.count(h)) return;
-    BOOL no = FALSE; DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &no, sizeof(no));
-    RemovePropW(h, PROP_TRANSIZ);
+    BOOL no = FALSE;
+    if (SUCCEEDED(DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &no, sizeof(no))))
+        RemovePropW(h, PROP_TRANSIZ);
+    else
+        logf("transizioni native non riaccese %p (errore %lu): segno lasciato", h, GetLastError());
 }
 
 // pausa, ripresa o animazioni accese/spente nelle impostazioni: tutte le finestre seguite si adeguano
@@ -669,7 +672,16 @@ static void ripristinaBarra() {
     DWORD stato = 0, n = sizeof(stato);
     if (RegGetValueW(HKEY_CURRENT_USER, CHIAVE_FLUIDWIN, L"StatoBarra", RRF_RT_REG_DWORD, nullptr, &stato, &n) != ERROR_SUCCESS) return;
     APPBARDATA tb{}; tb.cbSize = sizeof(tb); tb.lParam = stato;
-    SHAppBarMessage(ABM_SETSTATE, &tb);
+    if (!SHAppBarMessage(ABM_SETSTATE, &tb)) {
+        logf("barra di Windows: ABM_SETSTATE non riuscito, stato lasciato nel registro");
+        return;
+    }
+    APPBARDATA ora{}; ora.cbSize = sizeof(ora);
+    const DWORD letto = (DWORD)SHAppBarMessage(ABM_GETSTATE, &ora);
+    if (letto != stato) {
+        logf("barra di Windows: stato %lu invece di %lu, segno lasciato", (unsigned long)letto, (unsigned long)stato);
+        return;
+    }
     RegDeleteKeyValueW(HKEY_CURRENT_USER, CHIAVE_FLUIDWIN, L"StatoBarra");
 }
 
@@ -706,15 +718,20 @@ static void rinascondiBarreWindows() {
 static void ripristinaFinestra(HWND h) {
         if (GetPropW(h, PROP_NASCOSTA)) {
             if (const INT_PTR orig = (INT_PTR)GetPropW(h, PROP_ALFA)) {
-                SetLayeredWindowAttributes(h, 0, (BYTE)orig, LWA_ALPHA);
-                RemovePropW(h, PROP_NASCOSTA);   // (prima di PROP_ALFA: vedi rendiVisibileFinestra)
-                RemovePropW(h, PROP_ALFA);
+                if (SetLayeredWindowAttributes(h, 0, (BYTE)orig, LWA_ALPHA)) {
+                    RemovePropW(h, PROP_NASCOSTA);   // (prima di PROP_ALFA: vedi rendiVisibileFinestra)
+                    RemovePropW(h, PROP_ALFA);
+                } else {
+                    logf("ripristino: alfa di %p non ripristinata (%lu), segno lasciato", h, GetLastError());
+                }
             } else {   // (stesso ordine di rendiVisibileFinestra: alfa 255 per ultima, R20261113-014029-S2)
-                SetPropW(h, PROP_STILE, (HANDLE)1);   // lo stile si toglie qui sotto, o al prossimo giro se non risponde
-                RemovePropW(h, PROP_NASCOSTA);
-                SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);   // (questo non aspetta la finestra: torna visibile)
+                if (SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA)) {
+                    SetPropW(h, PROP_STILE, (HANDLE)1);   // lo stile si toglie qui sotto, o al prossimo giro se non risponde
+                    RemovePropW(h, PROP_NASCOSTA);
+                } else {
+                    logf("ripristino: finestra %p non resa opaca (%lu), segno lasciato", h, GetLastError());
+                }
             }
-            RemovePropW(h, PROP_NASCOSTA);
         }
         // stile layered aggiunto da noi e non ancora tolto: se non risponde il segno resta, e ci riprova il prossimo
         // giro (guardiano o prossimo avvio di FluidWin) invece di perderlo
@@ -724,8 +741,11 @@ static void ripristinaFinestra(HWND h) {
             else logf("ripristino: stile layered di %p non tolto (errore %lu), segno lasciato", h, GetLastError());
         }
         if (GetPropW(h, PROP_TRANSIZ)) {
-            BOOL no = FALSE; DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &no, sizeof(no));
-            RemovePropW(h, PROP_TRANSIZ);
+            BOOL no = FALSE;
+            if (SUCCEEDED(DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &no, sizeof(no))))
+                RemovePropW(h, PROP_TRANSIZ);
+            else
+                logf("ripristino: transizioni di %p non riaccese (%lu), segno lasciato", h, GetLastError());
         }
         // "sempre in primo piano" messo da un FluidWin che non ha fatto in tempo a toglierlo (crash, guardiano, avvio).
         // Asincrono: non aspetta l'app, quindi niente blocchi nemmeno nel guardiano
@@ -4708,7 +4728,7 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
         // spegnimento o disconnessione: Windows chiude il processo appena si torna da qui, e chiude anche il guardiano,
         // quindi i banner di Windows vanno rimessi adesso (senza, restavano spenti finche' FluidWin non veniva
         // riavviato e chiuso normalmente)
-        case WM_ENDSESSION: if (w) { impostaPausa(true); ripristinaTutte(); } return 0;   // (i banner di Windows restano spenti: vedi banner.h)
+        case WM_ENDSESSION: if (w) { impostaPausa(true); ripristinaTutte(true); } return 0;   // (i banner di Windows restano spenti: vedi banner.h)
     }
     return DefWindowProcW(h, m, w, l);
 }
@@ -4906,7 +4926,7 @@ static void riavvia(const char* perche) {
     PostQuitMessage(0);
 }
 
-static LONG WINAPI suCrash(EXCEPTION_POINTERS*) { ripristinaTutte(); return EXCEPTION_CONTINUE_SEARCH; }
+static LONG WINAPI suCrash(EXCEPTION_POINTERS*) { ripristinaTutte(true); return EXCEPTION_CONTINUE_SEARCH; }
 
 // ---------------------------------------------------------------------------------------------
 // Un fotogramma: animazioni e dock
@@ -5277,7 +5297,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // (app bloccate) le prende ripristinaTutte, che ne lascia il segno per il prossimo giro se ancora non rispondono
     for (int i = 0; i < 50 && (gNascondendo > 0 || gTogliendo > 0); i++) Sleep(10);
     gFineStile = true;
-    ripristinaTutte();
+    ripristinaTutte(true);
     Shell_NotifyIconW(NIM_DELETE, &gIcona);
     // thread degli aggiornamenti: la richiesta in corso si interrompe e lo si aspetta (al massimo 5 s) prima di chiudere
     // il registro e i dati che usa. Se non finisce (rete appesa), il processo si chiude senza passare dai distruttori
