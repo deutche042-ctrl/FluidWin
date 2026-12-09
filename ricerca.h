@@ -216,7 +216,7 @@ public:
                 }
                 saltaBasso = false;
                 if (posCursore > 0 && IS_HIGH_SURROGATE(testo[posCursore - 1])) {
-                    testo.erase(posCursore - 1, 1); --posCursore;   // (meta' rimasta sola)
+                    testo.erase(posCursore - 1, 1); --posCursore; ancoraSelezione = posCursore;   // (meta' rimasta sola)
                 }
                 inserisci(std::wstring(1, c));
                 return true;
@@ -382,6 +382,15 @@ private:
     size_t fineSelezione() const { return std::max(posCursore, ancoraSelezione); }
     bool haSelezione() const { return posCursore != ancoraSelezione; }
 
+    IDWriteTextLayout* layoutTesto() const {
+        if (!v.fdw || !fTesto) return nullptr;
+        IDWriteTextLayout* l = nullptr;
+        const float largezza = std::max(1.0f, v.W - 78 * v.dpi);
+        if (FAILED(v.fdw->CreateTextLayout(testo.c_str(), (UINT32)testo.size(), fTesto, largezza,
+                                           ALTO_BARRA * v.dpi, &l))) return nullptr;
+        return l;
+    }
+
     size_t unitaPrima(size_t p) const {
         if (p == 0) return 0;
         --p;
@@ -482,6 +491,18 @@ private:
         if (!fTesto) return testo.size();
         const float d = v.dpi;
         const float rel = std::max(0.0f, x - 54 * d);
+        if (IDWriteTextLayout* l = layoutTesto()) {
+            BOOL trailing = FALSE, inside = FALSE;
+            DWRITE_HIT_TEST_METRICS m{};
+            if (SUCCEEDED(l->HitTestPoint(rel, ALTO_BARRA * d / 2, &trailing, &inside, &m))) {
+                size_t p = (size_t)m.textPosition + (trailing ? m.length : 0);
+                l->Release();
+                if (p > testo.size()) p = testo.size();
+                if (p > 0 && p < testo.size() && IS_LOW_SURROGATE(testo[p]) && IS_HIGH_SURROGATE(testo[p - 1])) --p;
+                return p;
+            }
+            l->Release();
+        }
         size_t migliore = 0;
         float distanza = 1e30f;
         for (size_t i = 0;; i = unitaDopo(i)) {
@@ -492,6 +513,18 @@ private:
         }
         if (migliore > 0 && migliore < testo.size() && IS_LOW_SURROGATE(testo[migliore]) && IS_HIGH_SURROGATE(testo[migliore - 1])) --migliore;
         return migliore;
+    }
+
+    float xDaPosizione(size_t p) {
+        if (IDWriteTextLayout* l = layoutTesto()) {
+            FLOAT x = 0, y = 0;
+            DWRITE_HIT_TEST_METRICS m{};
+            if (SUCCEEDED(l->HitTestTextPosition((UINT32)std::min(p, testo.size()), FALSE, &x, &y, &m))) {
+                l->Release(); return x;
+            }
+            l->Release();
+        }
+        return testo.empty() ? 0.0f : v.larghezza(testo.substr(0, std::min(p, testo.size())), fTesto);
     }
 
     void tasto(WPARAM k) {
@@ -510,7 +543,7 @@ private:
         if ((ctrl && k == 'X') || (shift && k == VK_DELETE)) { copiaSelezione(true); return; }
         if ((ctrl && k == 'V') || (shift && k == VK_INSERT)) { incolla(); return; }
         if (k == VK_LEFT || k == VK_RIGHT || k == VK_HOME || k == VK_END) {
-            if (haSelezione() && !shift) {
+            if (haSelezione() && !shift && (k == VK_LEFT || k == VK_RIGHT)) {
                 posCursore = k == VK_LEFT || k == VK_HOME ? inizioSelezione() : fineSelezione();
                 ancoraSelezione = posCursore;
             } else {
@@ -716,17 +749,37 @@ private:
         const D2D1_RECT_F rt = {54 * d, 0, W - 24 * d, ALTO_BARRA * d};
         if (haSelezione()) {
             const size_t a = inizioSelezione(), b = fineSelezione();
-            const float xa = rt.left + std::min(rt.right - rt.left, v.larghezza(testo.substr(0, a), fTesto));
-            const float xb = rt.left + std::min(rt.right - rt.left, v.larghezza(testo.substr(0, b), fTesto));
-            if (xb > xa) {
-                v.pen->SetColor(D2D1::ColorF(0.18f, 0.48f, 0.92f, 0.42f));
-                v.rt->FillRectangle({xa, ly - 14 * d, xb, ly + 14 * d}, v.pen);
+            bool disegnata = false;
+            if (IDWriteTextLayout* l = layoutTesto()) {
+                UINT32 quante = 0;
+                l->HitTestTextRange((UINT32)a, (UINT32)(b - a), 0, 0, nullptr, 0, &quante);
+                if (quante) {
+                    std::vector<DWRITE_HIT_TEST_METRICS> m(quante);
+                    UINT32 lette = 0;
+                    if (SUCCEEDED(l->HitTestTextRange((UINT32)a, (UINT32)(b - a), 0, 0, m.data(), quante, &lette))) {
+                        v.pen->SetColor(D2D1::ColorF(0.18f, 0.48f, 0.92f, 0.42f));
+                        for (UINT32 i = 0; i < lette; i++) {
+                            const float x = rt.left + m[i].left;
+                            v.rt->FillRectangle({x, m[i].top, x + m[i].width, m[i].top + m[i].height}, v.pen);
+                        }
+                        disegnata = true;
+                    }
+                }
+                l->Release();
+            }
+            if (!disegnata) {
+                const float xa = rt.left + std::min(rt.right - rt.left, xDaPosizione(a));
+                const float xb = rt.left + std::min(rt.right - rt.left, xDaPosizione(b));
+                if (xb > xa) {
+                    v.pen->SetColor(D2D1::ColorF(0.18f, 0.48f, 0.92f, 0.42f));
+                    v.rt->FillRectangle({xa, ly - 14 * d, xb, ly + 14 * d}, v.pen);
+                }
             }
         }
         if (testo.empty()) v.testo(testi::t(L"Cerca app, file, impostazioni…", L"Search apps, files, settings…"), fTesto, rt, tenue);
         else v.testo(testo, fTesto, rt, ink);
         if (cursore) {
-            const float cx = rt.left + std::min(rt.right - rt.left, v.larghezza(testo.substr(0, posCursore), fTesto)) + 1.5f * d;
+            const float cx = rt.left + std::min(rt.right - rt.left, xDaPosizione(posCursore)) + 1.5f * d;
             v.pen->SetColor(D2D1::ColorF(0.25f, 0.6f, 1.0f, 1));
             v.rt->FillRectangle({cx, ly - 13 * d, cx + 2 * d, ly + 13 * d}, v.pen);
         }

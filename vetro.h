@@ -313,11 +313,9 @@ private:
         for (;;) {
             EnterCriticalSection(&b->cs);
             const bool vuoto = b->el.empty();
-            HWND riferimento = nullptr;
             for (size_t i = 0; i < b->el.size();) {
                 Iscritto& x = b->el[i];
                 if (!IsWindow(x.h)) { b->el.erase(b->el.begin() + i); continue; }
-                if (!riferimento) riferimento = x.h;
                 if (!x.inViaggio && PostMessageW(x.h, b->msg, x.id, 0)) x.inViaggio = 1;
                 i++;
             }
@@ -326,7 +324,7 @@ private:
             // un fotogramma dello schermo (frequenza letta ogni volta: puo' cambiare)
             double periodo = 1.0 / 60;
             DWM_TIMING_INFO ti{}; ti.cbSize = sizeof(ti);
-            if (SUCCEEDED(DwmGetCompositionTimingInfo(riferimento, &ti)) && ti.rateRefresh.uiNumerator && ti.rateRefresh.uiDenominator)
+            if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &ti)) && ti.rateRefresh.uiNumerator && ti.rateRefresh.uiDenominator)
                 periodo = std::clamp((double)ti.rateRefresh.uiDenominator / ti.rateRefresh.uiNumerator, 1.0 / 360, 1.0 / 30);
             LARGE_INTEGER dt; dt.QuadPart = -(LONGLONG)(periodo * 1e7);   // unita' da 100 ns, negativo = relativo
             if (b->timer && SetWaitableTimer(b->timer, &dt, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(b->timer, 100);

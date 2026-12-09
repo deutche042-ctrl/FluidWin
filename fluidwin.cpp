@@ -58,6 +58,7 @@ static const wchar_t* PROP_STILE    = L"FluidWin.Stile";
 static const wchar_t* PROP_PRIMO_PIANO = L"FluidWin.PrimoPiano";
 static const UINT     WM_STILE_TOLTO = WM_APP + 16;            // wParam finestra, lParam 1 se lo stile e' stato tolto
 static const UINT     WM_TRAY       = WM_APP + 1;
+static std::atomic<int> gRipristino{0};   // quanti ripristini stanno rendendo opache finestre
 
 struct Molla {
     double risposta;     // secondi per un'oscillazione (come "response" di SwiftUI)
@@ -725,12 +726,15 @@ static void ripristinaFinestra(HWND h) {
                     logf("ripristino: alfa di %p non ripristinata (%lu), segno lasciato", h, GetLastError());
                 }
             } else {   // (stesso ordine di rendiVisibileFinestra: alfa 255 per ultima, R20261113-014029-S2)
-                if (SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA)) {
+                gRipristino.fetch_add(1);
+                const bool opaca = SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA) != FALSE;
+                if (opaca) {
                     SetPropW(h, PROP_STILE, (HANDLE)1);   // lo stile si toglie qui sotto, o al prossimo giro se non risponde
                     RemovePropW(h, PROP_NASCOSTA);
                 } else {
                     logf("ripristino: finestra %p non resa opaca (%lu), segno lasciato", h, GetLastError());
                 }
+                gRipristino.fetch_sub(1);
             }
         }
         // stile layered aggiunto da noi e non ancora tolto: se non risponde il segno resta, e ci riprova il prossimo
@@ -1243,14 +1247,9 @@ static LONG distanzaMassima(const RECT& x, const RECT& y) {
 
 // Istante in cui il prossimo fotogramma composto arrivera' sullo schermo: le posizioni si calcolano su questo,
 // cosi' il movimento resta regolare anche se il nostro ciclo ha un ritardo
-static double tempoProssimoFotogramma(HWND riferimento = nullptr) {
+static double tempoProssimoFotogramma() {
     DWM_TIMING_INFO ti{}; ti.cbSize = sizeof(ti);
-    bool letto = SUCCEEDED(DwmGetCompositionTimingInfo(riferimento, &ti)) && ti.qpcRefreshPeriod;
-    if (!letto && riferimento) {
-        ti = {}; ti.cbSize = sizeof(ti);
-        letto = SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &ti)) && ti.qpcRefreshPeriod;
-    }
-    if (letto) {
+    if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &ti)) && ti.qpcRefreshPeriod) {
         const double periodo = ti.qpcRefreshPeriod / gFreq, adesso = ora();
         double vb = ti.qpcVBlank / gFreq;
         while (vb <= adesso) vb += periodo;
@@ -1262,7 +1261,7 @@ static double tempoProssimoFotogramma(HWND riferimento = nullptr) {
 static Anim* nuovaAnim(HWND h, Tipo tipo, const RECT& da, const RECT& a, const InfoFinestra& info, BYTE opacita, bool miniatura = true) {
     Anim n;
     n.hwnd = h; n.tipo = tipo; n.da = da; n.a = a; n.attuale = da;
-    n.t0 = n.tFase = tempoProssimoFotogramma(h);
+    n.t0 = n.tFase = tempoProssimoFotogramma();
     n.ampiezza = (double)distanzaMassima(da, a);
     n.molla = tipo == Tipo::Ripristina ? MOLLA_RIPRISTINA : MOLLA_RIDUCI;
     n.sorgente = sorgenteDa(info);
@@ -2133,14 +2132,14 @@ static DWORD WINAPI nascondiNata(LPVOID p) {
     const LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
     if (pronta && !(ex & WS_EX_LAYERED)) {
         SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED);
-        ok = (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_LAYERED) && SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
+        ok = gRipristino.load() == 0 && (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_LAYERED) && SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
         if (!ok && IsWindow(h)) SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) & ~WS_EX_LAYERED);
         // Il segno puo' essere stato tolto dal thread principale tra il controllo qui sopra e il cambio di stile
         // (rendiVisibileFinestra, che con la finestra non ancora layered non poteva renderla opaca): nessuno la
         // rimetterebbe visibile. La disfa questo thread, che l'ha appena cambiata (R20261113-010114-S1). Non lo fa il
         // completamento sul thread principale: dopo il PostMessage l'HWND potrebbe essere di un'altra finestra
         // (R20261113-011618-S1)
-        if (ok && !GetPropW(h, PROP_NASCOSTA)) {
+        if (ok && (gRipristino.load() != 0 || !GetPropW(h, PROP_NASCOSTA))) {
             SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
             SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) & ~WS_EX_LAYERED);
             ok = FALSE;
@@ -2942,7 +2941,8 @@ static void passo(double t) {
         if (!elementi.empty() || serveGenio) {
             const double t1 = ora();
             if (!gGenio.visibile) gGenio.sotto = gDockOk ? gDock.finestraPiuBassa() : nullptr;
-            gGenio.mostra(true); gGenio.disegna(elementi);
+            if (!gGenio.mostra(true)) { gGenio.perso = true; return; }
+            gGenio.disegna(elementi);
             if (gLog && ora() - t1 > 0.012) logf("disegno lento: %.1f ms", (ora() - t1) * 1000);
         }
         // finite le animazioni l'overlay va sempre svuotato e nascosto, anche se in questo passo ha appena disegnato
@@ -3031,7 +3031,7 @@ static bool preparaCopia(HWND h, InfoFinestra& i) {
         // Presenta la stessa foto che andra' verso il dock prima che WS_EX_LAYERED cambi la superficie reale.
         // Una miniatura viva poteva perdere la superficie nello stesso fotogramma in cui la finestra cambiava stile.
         a->genio = true;
-        passo(tempoProssimoFotogramma(h));
+        passo(tempoProssimoFotogramma());
         if (!gGenio.visibile || gGenio.perso || FAILED(DwmFlush()) || !animDi(h)) {
             annullaAnimDi(h); liberaFoto(h); return false;
         }
@@ -3104,7 +3104,7 @@ static bool riduciDallaFotoDelClic(HWND h) {
     if (!a) { rendiVisibileFinestra(h); liberaFotoClic(); return false; }
     liberaFoto(h);
     gFoto[h] = gFotoClic.foto; gFotoClic.foto = {}; gFotoClic.h = nullptr;   // (la foto passa al genio)
-    a->fase = 0; a->genio = true; a->fotogrammiGenio = 0; a->t0 = tempoProssimoFotogramma(a->hwnd);
+    a->fase = 0; a->genio = true; a->fotogrammiGenio = 0; a->t0 = tempoProssimoFotogramma();
     logf("riduci %p genio dalla foto del clic, bersaglio %ld,%ld-%ld,%ld", h, ic.left, ic.top, ic.right, ic.bottom);
     if (gDockOk) SetTimer(gMessaggi, 2, 80, nullptr);
     return true;
@@ -3435,18 +3435,28 @@ static bool riduciDalDock(HWND h) {
 // preparare e il genio non parte. Facciamo noi lo stesso giro del dock, dalla finestra piu' in alto in giu'.
 static void mostraDesktopFluidwin() {
     if (!gDockOk) return;
-    static std::vector<HWND> ridotte;
+    struct Ridotta { HWND h; DWORD pid; std::wstring classe; };
+    static std::vector<Ridotta> ridotte;
     static bool attivo = false;
     if (attivo) {
-        for (HWND h : ridotte) if (IsWindow(h) && IsIconic(h)) PostMessageW(h, WM_SYSCOMMAND, SC_RESTORE, 0);
+        for (const Ridotta& r : ridotte) {
+            if (!IsWindow(r.h)) continue;
+            wchar_t c[64] = L""; DWORD pid = 0;
+            GetWindowThreadProcessId(r.h, &pid); GetClassNameW(r.h, c, 64);
+            if (pid == r.pid && c == r.classe) PostMessageW(r.h, WM_SYSCOMMAND, SC_RESTORE, 0);
+        }
         ridotte.clear(); attivo = false;
         return;
     }
     ridotte.clear();
     for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
         if (!IsWindow(h) || !IsWindowVisible(h) || IsIconic(h) || !finestraApp(h)) continue;
+        DWORD cl = 0;
+        if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cl, sizeof(cl))) && cl) continue;
+        wchar_t c[64] = L""; DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid); GetClassNameW(h, c, 64);
         if (!riduciDalDock(h)) PostMessageW(h, WM_SYSCOMMAND, SC_MINIMIZE, 0);
-        ridotte.push_back(h);
+        ridotte.push_back({h, pid, c});
     }
     attivo = !ridotte.empty();
 }
@@ -3497,7 +3507,7 @@ static void suRiduci(HWND h) {
     if (a->genio) {
         // ripristino invertito: la foto riparte verso l'icona dal punto in cui era
         a->tipo = Tipo::Riduci; a->fase = 0; a->fotogrammiGenio = 0;
-        a->t0 = tempoProssimoFotogramma(a->hwnd) - inversaRiduzione(a->pGenio) * DURATA_GENIO_RIDUCI;
+        a->t0 = tempoProssimoFotogramma() - inversaRiduzione(a->pGenio) * DURATA_GENIO_RIDUCI;
         RECT ic; if (iconaBarra(h, ic)) a->a = ic;
         alfaFinestra(h, 0);
         logf("riduci %p genio invertito da p=%.2f", h, a->pGenio);
@@ -3507,7 +3517,7 @@ static void suRiduci(HWND h) {
     // la copia e' gia' sopra la finestra: da qui va verso la barra
     a->tipo = Tipo::Riduci; a->fase = 0;
     a->da = a->attuale = a->a;
-    a->t0 = tempoProssimoFotogramma(a->hwnd);
+    a->t0 = tempoProssimoFotogramma();
     RECT ic;
     if (gGenioOk && gFoto.count(h) && iconaBarra(h, ic)) {
         a->genio = true; a->a = ic; a->fotogrammiGenio = 0;
@@ -3550,7 +3560,7 @@ static void suRipristina(HWND h) {
         Anim n;
         n.hwnd = h; n.tipo = Tipo::Ripristina; n.genio = true;
         n.da = i->visibile; n.a = ic; n.pGenio = pDa;
-        n.t0 = n.tFase = tempoProssimoFotogramma(h) - inversaRipristino(pDa) * DURATA_GENIO_RIPRISTINA;
+        n.t0 = n.tFase = tempoProssimoFotogramma() - inversaRipristino(pDa) * DURATA_GENIO_RIPRISTINA;
         n.catturaGenio = std::make_shared<viva::Cattura>();
         viva::avviaInSottofondo(n.catturaGenio, gGenio.dispositivo(), h);
         gAnim.push_back(n);
@@ -3652,7 +3662,7 @@ static void avviaZoom(HWND h, InfoFinestra& i) {
         p->zoomAtteso = false; p->fase = 0; p->passiZ = 0; p->fotogrammiGenio = 0;
         p->a = i.visibile;   // (p->da e' il rettangolo alla pressione)
         p->zoomMolla = p->zoomAllaPressione != i.zoom;
-        p->t0 = p->tFase = tempoProssimoFotogramma(h);
+        p->t0 = p->tFase = tempoProssimoFotogramma();
         p->ampiezza = (double)distanzaMassima(p->da, i.visibile);
         logf("ingrandimento animato %p (%s, preparato)", h, i.zoom ? "ingrandita" : "ripristinata");
         return;
@@ -4177,7 +4187,7 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
                 if (!giu) gFrecciaPresa = 0;
                 return 1;
             }
-            if (gWinGiu && giu && (k->vkCode == VK_UP || k->vkCode == VK_DOWN) && viva && gLauncherTasto &&
+            if (gWinGiu && giu && !gFrecciaPresa && (k->vkCode == VK_UP || k->vkCode == VK_DOWN) && viva && gLauncherTasto &&
                 !(GetAsyncKeyState(VK_SHIFT) & 0x8000) && !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000)) {
                 const HWND f = gFgZoom.load();
                 const int st = gFgStato.load();
@@ -4190,7 +4200,7 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
                 }
             }
             // Win+Z (riquadro dei layout) con l'affiancamento di FluidWin: lo fa lui, Windows non lo vede
-            if (gWinGiu && giu && k->vkCode == 'Z' && viva && !(GetAsyncKeyState(VK_SHIFT) & 0x8000) && !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000)) {
+            if (gWinGiu && giu && !gFrecciaPresa && k->vkCode == 'Z' && viva && !(GetAsyncKeyState(VK_SHIFT) & 0x8000) && !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000)) {
                 const HWND f = gFgAff.load();
                 if (f && f == GetForegroundWindow()) {
                     gFrecciaPresa = k->vkCode;
@@ -4200,7 +4210,7 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
                 }
             }
             // Win+D: con la barra nascosta Explorer non riduce le finestre una per una; le animiamo noi.
-            if (gWinGiu && giu && k->vkCode == 'D' && viva && gLauncherTasto &&
+            if (gWinGiu && giu && !gFrecciaPresa && k->vkCode == 'D' && viva && gLauncherTasto &&
                 !(GetAsyncKeyState(VK_SHIFT) & 0x8000) && !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000)) {
                 gFrecciaPresa = k->vkCode;
                 gWinConAltro = true; gWinMaschera = true;
@@ -4220,7 +4230,7 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
                 return 1;
             }
             // Win+Sinistra/Destra con l'affiancamento di FluidWin: li fa lui (vedi suAffiancaTasto), Windows non li vede
-            if (gWinGiu && giu && (k->vkCode == VK_LEFT || k->vkCode == VK_RIGHT) && viva &&
+            if (gWinGiu && giu && !gFrecciaPresa && (k->vkCode == VK_LEFT || k->vkCode == VK_RIGHT) && viva &&
                 !(GetAsyncKeyState(VK_SHIFT) & 0x8000) && !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000)) {
                 const HWND f = gFgAff.load();
                 if (f && f == GetForegroundWindow()) {
@@ -4603,7 +4613,7 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             return 0;
         case WM_DISPLAYCHANGE:
-            aggiornaOrigine(); if (gGenioOk) gGenio.aggiornaSchermo();
+            aggiornaOrigine(); if (gGenioOk && !gGenio.aggiornaSchermo()) gGenio.perso = true;
             SetTimer(h, 12, 800, nullptr);   // la scala nuova si legge quando Windows ha finito di cambiarla
             return 0;
         // un programma chiede a FluidWin di chiudersi (per esempio taskkill senza /F): uscita pulita, come da "Esci"
