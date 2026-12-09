@@ -47,7 +47,7 @@ jobs:
             -ld3d11 -ldxgi -ldcomp -ld3dcompiler -ld2d1 -ldwrite -ldwmapi -luser32 -lgdi32 \
             -lshell32 -lole32 -loleaut32 -lversion -lpropsys -luuid -liphlpapi -lwindowscodecs \
             -lruntimeobject -lpowrprof -lshlwapi -lshcore -lsetupapi -lwinmm -ldxva2 -lwinhttp \
-            -lcomdlg32 -lbcrypt -static
+            -lcomdlg32 -lbcrypt -lpdh -static
           ls -lh FluidWin.exe
 
       - name: Upload FluidWin.exe

@@ -7,6 +7,9 @@
 namespace traduzioni {
 
 inline constexpr const wchar_t* RIGHE[][7] = {
+    // ---- dock: capsule delle prestazioni (1.5.5) ----
+    {L"Performance", L"Rendimiento", L"Performances", L"Leistung", L"Desempenho", L"الأداء", L"Performans"},
+    {L"LIVE", L"EN VIVO", L"DIRECT", L"LIVE", L"AO VIVO", L"مباشر", L"CANLI"},
     // ---- centro di controllo: risparmio energia (1.4.0) ----
     {L"Energy saver", L"Ahorro de energía", L"Économiseur d’énergie", L"Energiesparmodus", L"Economia de energia", L"موفر الطاقة", L"Enerji tasarrufu"},
     // ---- dock: lingua tastiera (#42) ----
