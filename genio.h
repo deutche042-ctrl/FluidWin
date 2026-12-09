@@ -156,6 +156,9 @@ public:
         wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT { return m == WM_CLOSE ? 0 : DefWindowProcW(h, m, w, l); };   // mai distrutta da WM_CLOSE
         RegisterClassW(&wc);
         origine = {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)};
+        const int grande = 16384;   // D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
+        const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if (vw <= 0 || vh <= 0 || vw > grande || vh > grande) return false;
         // L'overlay resta 1x1 finche' non c'e' una vera animazione: il virtual screen completo viene allocato
         // solo al primo mostra(true), non all'avvio.
         W = H = 1;
