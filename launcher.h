@@ -2706,9 +2706,13 @@ inline auto Motore::aggiungiAlDock(const std::wstring& nome, const std::wstring&
     IShellLinkW* sl = nullptr;
     if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl)))) return;
     bool ok = false;
-    if (avvio.rfind(L"shell:", 0) != 0 && !exe.empty() && GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES)
-        ok = SUCCEEDED(sl->SetPath(exe.c_str()));
-    else {   // app dello Store o collegamento URI: il collegamento punta al PIDL (o voce della cartella App)
+    if (avvio.rfind(L"shell:", 0) != 0 && !exe.empty() && GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        // come quando si fissa un exe alla barra di Windows: con la sua cartella di lavoro (senza, l'app partiva in
+        // quella di chi apriva il collegamento, #39)
+        const std::wstring vero = percorsoVero(exe);
+        ok = SUCCEEDED(sl->SetPath(vero.c_str()));
+        if (ok) sl->SetWorkingDirectory(cartellaDi(vero).c_str());
+    } else {   // app dello Store: il collegamento punta alla voce della cartella App
         PIDLIST_ABSOLUTE pidl = nullptr;
         if (SUCCEEDED(SHParseDisplayName(avvio.c_str(), nullptr, &pidl, 0, nullptr))) { ok = SUCCEEDED(sl->SetIDList(pidl)); CoTaskMemFree(pidl); }
     }
