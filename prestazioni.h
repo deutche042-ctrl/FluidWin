@@ -47,18 +47,19 @@ public:
         if (!thread) { CloseHandle(stopEvent); stopEvent = nullptr; }
     }
 
-    void ferma(DWORD ms = 2000) {
+    bool ferma(DWORD ms = 2000) {
         if (!thread) {
             if (stopEvent) { CloseHandle(stopEvent); stopEvent = nullptr; }
-            return;
+            return true;
         }
         SetEvent(stopEvent);
         const DWORD w = WaitForSingleObject(thread, ms);
-        if (w == WAIT_OBJECT_0) {
+        const bool ok = (w == WAIT_OBJECT_0);
+        if (ok) {
             CloseHandle(thread); thread = nullptr;
             CloseHandle(stopEvent); stopEvent = nullptr;
         }
-        // se non esce in tempo, lasciamo che il processo muoia col thread (non tocchiamo l'handle)
+        return ok;
     }
 
     Dati copia() {
@@ -198,11 +199,11 @@ inline std::wstring fmtByte(uint64_t b) {
     if (v >= 1024.0) { v /= 1024.0; u = L"TB"; }
     wchar_t buf[64];
     if (v >= 100.0 || (wcscmp(u, L"B") == 0))
-        swprintf(buf, 64, L"%.0f %s", v, u);
+        swprintf(buf, 64, L"%.0f %ls", v, u);
     else if (v >= 10.0)
-        swprintf(buf, 64, L"%.1f %s", v, u);
+        swprintf(buf, 64, L"%.1f %ls", v, u);
     else
-        swprintf(buf, 64, L"%.2f %s", v, u);
+        swprintf(buf, 64, L"%.2f %ls", v, u);
     return buf;
 }
 
