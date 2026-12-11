@@ -51,6 +51,13 @@ jobs:
             -lcomdlg32 -lbcrypt -static 2>&1 | tee build.log
           rc=${PIPESTATUS[0]}
           echo "BUILD_EXIT_CODE=$rc"
+          if [ $rc -ne 0 ]; then
+            grep "error:" build.log | head -40 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done || true
+            echo "=== BUILD LOG TAIL ==="
+            tail -80 build.log || true
+          fi
           exit $rc
 
       - name: Upload build log
