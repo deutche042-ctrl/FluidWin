@@ -2179,13 +2179,13 @@ inline auto Motore::disegnaPrest(bool scuro, D2D1_COLOR_F ink) -> void {
     dc->FillRoundedRectangle({rNet, rp, rp}, pennello);
     pennello->SetColor(ink);
     scrivi(testi::t(L"Rete", L"Network"), fmtVoce, {rNet.left + 14.0f * dpi, rNet.top + 9.0f * dpi, rNet.right - 14.0f * dpi, rNet.top + 29.0f * dpi});
-    std::wstring dNet = L"\x2193 " + prestazioni::fmtByteSec(perfStato.netRxSec) + L"    \x2191 " + prestazioni::fmtByteSec(perfStato.netTxSec);
+    std::wstring dNet = std::wstring(L"\x2193 ") + prestazioni::fmtByteSec(perfStato.netRxSec) + L"    \x2191 " + prestazioni::fmtByteSec(perfStato.netTxSec);
     pennello->SetColor(tenue);
     scrivi(dNet, fmtSotto, {rNet.left + 14.0f * dpi, rNet.top + 30.0f * dpi, rNet.right - 14.0f * dpi, rNet.top + 49.0f * dpi});
     y += 62.0f * dpi;
 
     // footer / uptime
-    const std::wstring up = testi::t(L"Tempo di attivita': ", L"Uptime: ") + prestazioni::fmtDurata(perfStato.uptimeMs);
+    const std::wstring up = std::wstring(testi::t(L"Tempo di attivita': ", L"Uptime: ")) + prestazioni::fmtDurata(perfStato.uptimeMs);
     pennello->SetColor(tenue);
     scrivi(up, fmtSotto, {m, PH - 28.0f * dpi, PW - m, PH - 8.0f * dpi});
 }
@@ -4259,7 +4259,7 @@ inline auto Motore::suIconaWPluginSchermo(POINT pt) const -> bool {
 inline auto Motore::isolaVisibile() const -> bool { return attivo && !nascostoSchermoIntero; }
 
 // apre il centro di controllo da fuori (1 app in background, 2 centro di controllo, 3 notifiche, 4 widget)
-inline auto Motore::apriPannelloIsola(int tipo) -> void { if (attivo && tipo >= P_SFONDO && tipo <= P_LOGI) apriCentro(tipo); }
+inline auto Motore::apriPannelloIsola(int tipo) -> void { if (attivo && tipo >= P_SFONDO && tipo <= P_PREST) apriCentro(tipo); }
 
 // Il centro di controllo (icona a destra nel dock, notch, Win+N...): si apre sulla vista chiesta. Gia' aperto: la
 // stessa vista lo chiude, un'altra ci passa dentro la stessa finestra. Col launcher aperto prima si chiude lui
