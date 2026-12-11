@@ -58,6 +58,7 @@ struct Valori {
     bool dockGiochi = true;       // pulsante Giochi nel dock accanto a quello delle app
     bool dockAnteprime = true;    // anteprime delle finestre col mouse fermo su un'icona del dock (issue #24)
     bool dockAI = false;          // icona Monitor AI nel dock
+    bool dockPrest = true;        // icona Monitor prestazioni (CPU/RAM) nel dock
     bool aiNascondiCLI = false;   // nasconde dal dock i terminali con chat AI e li minimizza in AI Monitor
     bool dockLogi = false;        // widget Logitech G HUB nel dock
     bool logiAnimCarica = true;   // animazione di ricarica sull'anello Logitech
@@ -165,6 +166,7 @@ inline void carica() {
     v.dockGiochi = leggiDword(L"DockGiochi", 1);
     v.dockAnteprime = leggiDword(L"DockAnteprime", 1);
     v.dockAI = 0;                 // monitor AI e widget Logitech: disattivati (scelta dell'utente)
+    v.dockPrest = leggiDword(L"DockPrest", 1);
     v.aiNascondiCLI = 0;
     v.dockLogi = 0;
     v.logiAnimCarica = leggiDword(L"LogiAnimCarica", 1);
@@ -192,7 +194,7 @@ inline void salva() {
     scriviDword(L"DockSaturazione", (DWORD)v.dockSaturazione); scriviDword(L"DockBordo", (DWORD)v.dockBordo);
     scriviDword(L"DockIcone", (DWORD)v.dockIcone); scriviDword(L"DockColore", v.dockColore);
     scriviDword(L"DockDistanza", (DWORD)v.dockDistanza);
-    scriviDword(L"DockSpazio", v.dockSpazio); scriviDword(L"DockAltriSchermi", v.dockSchermi); scriviDword(L"DockGiochi", v.dockGiochi); scriviDword(L"DockAnteprime", v.dockAnteprime); scriviDword(L"DockAI", v.dockAI); scriviDword(L"AINascondiCLI", v.aiNascondiCLI); scriviDword(L"DockLogi", v.dockLogi); scriviDword(L"LogiAnimCarica", v.logiAnimCarica); scriviDword(L"LogiGlowColore", v.logiGlowColore & 0xFFFFFFu); scriviDword(L"Aggiornamenti", v.aggiornamenti); scriviDword(L"Affiancamento", v.affianca);
+    scriviDword(L"DockSpazio", v.dockSpazio); scriviDword(L"DockAltriSchermi", v.dockSchermi); scriviDword(L"DockGiochi", v.dockGiochi); scriviDword(L"DockAnteprime", v.dockAnteprime); scriviDword(L"DockAI", v.dockAI); scriviDword(L"DockPrest", v.dockPrest); scriviDword(L"AINascondiCLI", v.aiNascondiCLI); scriviDword(L"DockLogi", v.dockLogi); scriviDword(L"LogiAnimCarica", v.logiAnimCarica); scriviDword(L"LogiGlowColore", v.logiGlowColore & 0xFFFFFFu); scriviDword(L"Aggiornamenti", v.aggiornamenti); scriviDword(L"Affiancamento", v.affianca);
     scriviTesto(L"Cursore", v.cursore);
 }
 
@@ -694,7 +696,7 @@ private:
     static constexpr int Z_W_INDIETRO = 900, Z_W_APRI_AI = 901, Z_W_APRI_LOGI = 902, Z_W_MOSTRA_DOCK = 903,
                          Z_W_AI_AVVISI = 904, Z_W_AI_HOOK_AGY = 905, Z_W_AI_HOOK_CLAUDE = 906, Z_W_AI_CARTELLA = 907,
                          Z_W_LOGI_ANIM = 908, Z_W_LOGI_GHUB = 909, Z_W_WPLUG_CARTELLA = 910, Z_W_WPLUG_JSON = 911,
-                         Z_W_LOGI_GLOW = 912,
+                         Z_W_LOGI_GLOW = 912, Z_W_APRI_PREST = 913,
                          Z_W_APRI_WPLUG = 920, Z_W_AI_NASCONDI_CLI = 955, Z_W_CFG_TOGGLE = 960, Z_W_CFG_OPT = 1000, Z_W_CFG_SLIDER = 1160;
     struct GlowSwatch { DWORD rgb; const wchar_t* nome; };
     static constexpr GlowSwatch LOGI_GLOW_PALETTE[] = {
@@ -914,6 +916,7 @@ private:
         if (id == Z_W_INDIETRO) { apriPaginaWidget(L""); return; }
         if (id == Z_W_APRI_AI) { apriPaginaWidget(L"ai"); return; }
         if (id == Z_W_APRI_LOGI) { apriPaginaWidget(L"logitech"); return; }
+        if (id == Z_W_APRI_PREST) { apriPaginaWidget(L"prestazioni"); return; }
         if (id >= Z_W_APRI_WPLUG && id < Z_W_APRI_WPLUG + 30) {
             const auto wp = elencoWPlugin ? elencoWPlugin() : std::vector<std::pair<std::wstring, std::pair<std::wstring, bool>>>{};
             const size_t k = (size_t)(id - Z_W_APRI_WPLUG);
@@ -927,6 +930,10 @@ private:
                 if (cambiato) cambiato();
             } else if (widgetAperto == L"logitech") {
                 valori().dockLogi = !valori().dockLogi;
+                salva();
+                if (cambiato) cambiato();
+            } else if (widgetAperto == L"prestazioni") {
+                valori().dockPrest = !valori().dockPrest;
                 salva();
                 if (cambiato) cambiato();
             } else if (widgetAperto.rfind(L"wplugin:", 0) == 0) {
@@ -1292,6 +1299,9 @@ private:
             } else if (widgetAperto == L"logitech") {
                 subTit = L"Logitech";
                 subSotto = testi::t(L"Dispositivi Logitech G HUB nel dock", L"Logitech G HUB devices in the dock");
+            } else if (widgetAperto == L"prestazioni") {
+                subTit = testi::t(L"Monitor prestazioni", L"Performance monitor");
+                subSotto = testi::t(L"CPU, RAM, disco e rete", L"CPU, RAM, disk and network");
             } else {
                 subTit = wpSub.nome;
                 subSotto = !wpSub.sottotitolo.empty() ? wpSub.sottotitolo : (wpSub.id + L".json");
@@ -1379,7 +1389,8 @@ private:
                 if (voci[i].sezione != sezione) continue;
                 if (sezione == S_WIDGET) {
                     const int openId = (voci[i].campo == &Valori::dockAI) ? Z_W_APRI_AI
-                                     : (voci[i].campo == &Valori::dockLogi) ? Z_W_APRI_LOGI : -1;
+                                     : (voci[i].campo == &Valori::dockLogi) ? Z_W_APRI_LOGI
+                                     : (voci[i].campo == &Valori::dockPrest) ? Z_W_APRI_PREST : -1;
                     const float rightPad = openId >= 0 ? 94 * d : 74 * d;
                     const std::wstring sub = testi::t(voci[i].spiega, voci[i].explain);
                     const bool dueRighe = fSottoCapo && v.larghezza(sub, fSotto) > (R - L - 16 * d - rightPad);
@@ -1406,6 +1417,33 @@ private:
                     y += 60 * d;
                 }
             }
+        }
+        if (sezione == S_WIDGET && !widgetSubAperto) {
+            auto rigaWidget = [&](int openId, const std::wstring& nome, const std::wstring& sub, bool on) {
+                const D2D1_RECT_F r = {L, y, R, y + 54 * d};
+                const float toggleL = r.right - 66 * d;
+                aggiungiZona(r, openId);
+                riquadro(r, sopra == openId);
+                const float textR = r.right - 94 * d;
+                v.testo(nome, fVoce, {r.left + 16 * d, r.top + 7 * d, textR, r.top + 29 * d}, inkS);
+                v.testo(sub, fSotto, {r.left + 16 * d, r.top + 28 * d, textR, r.top + 48 * d}, tenueS);
+                frecciaWidget(r.right - 76 * d, (r.top + r.bottom) / 2, sopra == openId);
+                levetta(r.right - 58 * d, (r.top + r.bottom) / 2, on ? 1.0f : 0.0f, (float)e);
+                y += 60 * d;
+            };
+            rigaWidget(Z_W_APRI_PREST,
+                       testi::t(L"Monitor prestazioni", L"Performance monitor"),
+                       testi::t(L"CPU, RAM, disco e rete in tempo reale", L"CPU, RAM, disk and network in real time"),
+                       valori().dockPrest);
+            rigaWidget(Z_W_APRI_AI,
+                       testi::t(L"Monitor AI", L"AI Monitor"),
+                       testi::t(L"Stato degli agenti AI e hook CLI", L"AI agent status and CLI hooks"),
+                       valori().dockAI);
+            rigaWidget(Z_W_APRI_LOGI,
+                       L"Logitech G HUB",
+                       testi::t(L"Batteria e stato dispositivi Logitech", L"Logitech device battery and status"),
+                       valori().dockLogi);
+            y += 6 * d;
         }
         if (sezione == S_ANIMAZIONI) {
             // stile della riduzione a icona (1.3.0): il genio, o il riquadro che cade dietro le icone del dock. Con la
@@ -1801,6 +1839,18 @@ private:
                 rigaConPulsante(Z_W_LOGI_GHUB, L"Logitech G HUB",
                                 testi::t(L"Avvia o porta in primo piano Logitech G HUB", L"Launch or focus Logitech G HUB"),
                                 testi::t(L"Apri Logitech G HUB", L"Open Logitech G HUB"), false);
+            } else if (widgetAperto == L"prestazioni") {
+                rigaLevetta(Z_W_MOSTRA_DOCK, testi::t(L"Mostra nel dock", L"Show in dock"),
+                            testi::t(L"Aggiunge il monitor CPU/RAM al dock", L"Add the CPU/RAM monitor to the dock"), animCampo(&Valori::dockPrest));
+                {
+                    const D2D1_RECT_F rh = {L, y, R, y + 74 * d};
+                    riquadro(rh, false);
+                    v.testo(testi::t(L"Monitor prestazioni", L"Performance monitor"), fVoce, {rh.left + 16 * d, rh.top + 8 * d, rh.right - 16 * d, rh.top + 30 * d}, inkS);
+                    v.testo(testi::t(L"Mostra CPU, RAM, disco e rete in tempo reale. Clic sull'icona per i dettagli, tasto destro per Gestione attivita'.",
+                                     L"Shows CPU, RAM, disk and network in real time. Click the icon for details, right-click for Task Manager."),
+                            fSotto, {rh.left + 16 * d, rh.top + 30 * d, rh.right - 16 * d, rh.bottom - 8 * d}, tenueS);
+                    y += 80 * d;
+                }
             } else {
                 rigaLevetta(Z_W_MOSTRA_DOCK, testi::t(L"Mostra nel dock", L"Show in dock"),
                             testi::t(L"Mostra questo widget personalizzato nel dock", L"Show this custom widget in the dock"),
@@ -1944,7 +1994,7 @@ private:
                     y += 60 * d;
                 }
             }
-        } else if (sezione == S_WIDGET && valori().dockAI) {   // widget personalizzati: spenti insieme al monitor AI
+        } else if (sezione == S_WIDGET && !widgetSubAperto) {   // widget personalizzati
             const D2D1_RECT_F rh = {L, y, R, y + 92 * d};
             riquadro(rh, false);
             v.testo(testi::t(L"Widget personalizzati", L"Custom widgets"), fVoce, {rh.left + 16 * d, rh.top + 7 * d, rh.right - 16 * d, rh.top + 29 * d}, inkS);

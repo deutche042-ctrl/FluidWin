@@ -75,6 +75,7 @@
 #include "ai.h"
 #include "logitech.h"
 #include "widget_plugin.h"
+#include "prestazioni.h"
 #include <ole2.h>
 #include <knownfolders.h>
 #include "testi.h"
@@ -116,12 +117,13 @@ static const wchar_t* const AVVIO_PILA = L"*pila";             // pila della car
 static const wchar_t* const AVVIO_CESTINO = L"*cestino";       // cestino (prima del centro di controllo)
 static const wchar_t* const AVVIO_AI = L"*ai";                 // monitor AI (tra cestino e centro di controllo)
 static const wchar_t* const AVVIO_LOGI = L"*logitech";         // widget Logitech G HUB (tra monitor AI e centro di controllo)
+static const wchar_t* const AVVIO_PREST = L"*prest";           // monitor prestazioni (CPU/RAM), widget nativo
 static const wchar_t* const AVVIO_WPLUGIN_PREF = L"*wplugin:";
 static bool eWPlugin(const std::wstring& a) { return a.rfind(AVVIO_WPLUGIN_PREF, 0) == 0; }
 static std::wstring idWPlugin(const std::wstring& a) { return eWPlugin(a) ? a.substr(wcslen(AVVIO_WPLUGIN_PREF)) : std::wstring(); }
-static bool eWidgetDock(const std::wstring& a) { return a == AVVIO_AI || a == AVVIO_LOGI || eWPlugin(a); }
+static bool eWidgetDock(const std::wstring& a) { return a == AVVIO_AI || a == AVVIO_LOGI || a == AVVIO_PREST || eWPlugin(a); }
 // voci di fondo, sempre in quest'ordine dopo le app aperte, con un separatore prima
-static bool voceDiFondo(const std::wstring& a) { return a == AVVIO_PILA || a == AVVIO_CESTINO || a == AVVIO_AI || a == AVVIO_LOGI || eWPlugin(a) || a == AVVIO_CONTROLLO; }
+static bool voceDiFondo(const std::wstring& a) { return a == AVVIO_PILA || a == AVVIO_CESTINO || a == AVVIO_AI || a == AVVIO_LOGI || a == AVVIO_PREST || eWPlugin(a) || a == AVVIO_CONTROLLO; }
 
 static std::wstring cartellaDownload() {
     PWSTR p = nullptr; std::wstring r;
@@ -406,7 +408,7 @@ static void tastiWin(WORD vk) {
 
 class Motore {
 public:
-    ~Motore() { ripristinaCLIAINascoste(); aiMon.ferma(); logiMon.ferma(); wplugMon.ferma(); }
+    ~Motore() { ripristinaCLIAINascoste(); aiMon.ferma(); logiMon.ferma(); perfMon.ferma(); wplugMon.ferma(); }
     HWND icone = nullptr, vetro = nullptr, vetroStato = nullptr, vetroOra = nullptr;   // vetroOra: la capsula di data e ora
     bool attivo = false;
     long diagMosse = 0, diagFotogrammi = 0;   // diagnostica: movimenti del mouse ricevuti, fotogrammi disegnati
@@ -539,6 +541,7 @@ public:
         if (!jumpList.avvia()) scrivi("dock: thread delle jump list non partito, niente comandi delle app nei menu");
         if (mostraAI) aiMon.avvia(icone, WM_AI_AGGIORNATO);
         if (mostraLogi) logiMon.avvia(icone, WM_LOGI_AGGIORNATO);
+        if (mostraPrest) perfMon.avvia(icone, WM_PREST_AGGIORNATO);
         wplugMon.avvia(icone, WM_WPLUGIN_AGGIORNATO);
         return true;
     }
@@ -555,8 +558,9 @@ public:
         const bool c = wlan.ferma(ms);   // (anche le reti Wi-Fi: una scansione o un collegamento in corso)
         const bool d = aiMon.ferma(ms);
         const bool e = logiMon.ferma(ms);
-        const bool f = wplugMon.ferma(ms);
-        return a && b && c && d && e && f;
+        const bool f = perfMon.ferma(ms);
+        const bool g = wplugMon.ferma(ms);
+        return a && b && c && d && e && f && g;
     }
 
     void chiudi() {
@@ -1001,6 +1005,20 @@ public:
         if (attivo) aggiornaApp();
         dirty = true;
     }
+    void impostaPrest(bool si) {
+        if (si == mostraPrest) return;
+        mostraPrest = si;
+        if (!si) {
+            usa(0);
+            if (pannelloTipo == P_PREST) chiudiPannello();
+            perfMon.ferma();
+        } else if (icone) {
+            perfMon.avvia(icone, WM_PREST_AGGIORNATO);
+        }
+        appDaAggiornare = true;
+        if (attivo) aggiornaApp();
+        dirty = true;
+    }
     static bool leggiAIAvvisi() {
         DWORD v = 1, n = sizeof(v);
         if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\FluidWin\\Impostazioni", L"AIAvvisi",
@@ -1304,6 +1322,7 @@ private:
     bool oraNelDock = false;
     bool mostraGiochi = true;
     bool mostraAI = false;
+    bool mostraPrest = false;
     bool aiNascondiCLI = false;
     std::unordered_set<HWND> aiCliFinestre;
     std::unordered_set<HWND> aiCliNascosteSwHide;
@@ -2021,10 +2040,11 @@ private:
         if (!eNascosta(L"", AVVIO_CESTINO)) { Voce c; c.fissata = true; c.avvio = AVVIO_CESTINO; c.nome = testi::t(L"Cestino", L"Recycle Bin"); nuove.push_back(std::move(c)); }
         {
             std::vector<Voce> widgets;
+            if (mostraPrest) { Voce c; c.fissata = true; c.avvio = AVVIO_PREST; c.nome = testi::t(L"Monitor prestazioni", L"Performance monitor"); widgets.push_back(std::move(c)); }
             if (mostraAI) { Voce c; c.fissata = true; c.avvio = AVVIO_AI; c.nome = testi::t(L"Monitor AI", L"AI Monitor"); widgets.push_back(std::move(c)); }
             if (mostraLogi) { Voce c; c.fissata = true; c.avvio = AVVIO_LOGI; c.nome = L"Logitech"; widgets.push_back(std::move(c)); }
             for (const auto& w : wplugStato.widgets) {
-                if (!w.abilitato || !mostraAI) continue;   // widget plugin spenti insieme al monitor AI
+                if (!w.abilitato) continue;
                 Voce c; c.fissata = true; c.avvio = AVVIO_WPLUGIN_PREF + w.id; c.nome = w.nome;
                 widgets.push_back(std::move(c));
             }
@@ -2056,7 +2076,7 @@ private:
                     break;
                 }
             }
-            if (!v.icona && v.avvio != AVVIO_LAUNCHER && v.avvio != AVVIO_GIOCHI && v.avvio != AVVIO_CONTROLLO && v.avvio != AVVIO_CESTINO && v.avvio != AVVIO_AI && v.avvio != AVVIO_LOGI && !eWPlugin(v.avvio)) {
+            if (!v.icona && v.avvio != AVVIO_LAUNCHER && v.avvio != AVVIO_GIOCHI && v.avvio != AVVIO_CONTROLLO && v.avvio != AVVIO_CESTINO && v.avvio != AVVIO_AI && v.avvio != AVVIO_LOGI && v.avvio != AVVIO_PREST && !eWPlugin(v.avvio)) {
                 // all'avvio subito (non c'e' ancora niente da animare); poi dal thread delle icone, senza fermare il dock
                 if (primaVolta) v.icona = caricaIcona(sorgenteIcona(v));
                 else chiediIcona(sorgenteIcona(v), 256);
@@ -2856,6 +2876,21 @@ private:
         if (presenzaLinguaDock != obiettivoLingua || velocitaLinguaDock != 0)
             movimento |= molla(presenzaLinguaDock, velocitaLinguaDock, obiettivoLingua, 250, 1.0, 0.003);
 
+        // monitor prestazioni: valori animati (anello/icona fluidi)
+        if (mostraPrest) {
+            const float cpuT = std::clamp(perfStato.cpu, 0.0f, 100.0f);
+            const float ramT = std::clamp(perfStato.ram, 0.0f, 100.0f);
+            auto versoF = [&](float a, float b) {
+                const float d = b - a;
+                if (std::fabs(d) < 0.15f) return b;
+                return a + d * std::clamp((float)(dtFotogramma * 6.0), 0.05f, 0.35f);
+            };
+            const float nCpu = versoF(perfCpuVis, cpuT);
+            const float nRam = versoF(perfRamVis, ramT);
+            if (std::fabs(nCpu - perfCpuVis) > 0.01f || std::fabs(nRam - perfRamVis) > 0.01f) movimento = true;
+            perfCpuVis = nCpu; perfRamVis = nRam;
+        }
+
         // testa del dock (notch a scomparsa): cosa mostra e quanto e' larga, prima della disposizione
         movimento |= statoTesta(t);
 
@@ -2954,6 +2989,10 @@ private:
                 disegnaIconaLogi(r, alfa, scuro);
                 if (logiAnimCarica && logiStato.alcunoInCarica && logiStato.batteriaMin >= 0) movimento = true;
             }
+            else if (v.avvio == AVVIO_PREST) {
+                disegnaIconaPrest(r, alfa, scuro);
+                if (std::fabs(perfCpuVis - perfStato.cpu) > 0.3f || std::fabs(perfRamVis - perfStato.ram) > 0.3f) movimento = true;
+            }
             else if (eWPlugin(v.avvio)) {
                 if (const wplugin::Widget* pw = trovaWPlugin(idWPlugin(v.avvio))) {
                     disegnaIconaWPlugin(r, alfa, scuro, *pw);
@@ -2989,10 +3028,11 @@ private:
             const bool aiAttivo = v.avvio == AVVIO_AI && (schedaAperta(P_AI) || aiStato.occupati > 0);
             const bool logiAttivo = v.avvio == AVVIO_LOGI && schedaAperta(P_LOGI);
             const bool wplugAttivo = eWPlugin(v.avvio) && schedaAperta(P_WPLUGIN) && wplugIdAperto == idWPlugin(v.avvio);
+            const bool prestAttivo = v.avvio == AVVIO_PREST && schedaAperta(P_PREST);
             const bool ctrlAttivo = v.avvio == AVVIO_CONTROLLO &&
-                ((pannelloTipo != P_NESSUNO && !pChiusura && pannelloTipo != P_AI && pannelloTipo != P_LOGI && pannelloTipo != P_WPLUGIN) ||
-                 (altra.pannelloTipo != P_NESSUNO && !altra.pChiusura && altra.pannelloTipo != P_AI && altra.pannelloTipo != P_LOGI && altra.pannelloTipo != P_WPLUGIN));
-            if (!v.finestre.empty() || ctrlAttivo || aiAttivo || logiAttivo || wplugAttivo || (v.avvio == AVVIO_LAUNCHER && lAperto && !lChiusura && !lModoGiochi) || (v.avvio == AVVIO_GIOCHI && lAperto && !lChiusura && lModoGiochi)) {
+                ((pannelloTipo != P_NESSUNO && !pChiusura && pannelloTipo != P_AI && pannelloTipo != P_LOGI && pannelloTipo != P_WPLUGIN && pannelloTipo != P_PREST) ||
+                 (altra.pannelloTipo != P_NESSUNO && !altra.pChiusura && altra.pannelloTipo != P_AI && altra.pannelloTipo != P_LOGI && altra.pannelloTipo != P_WPLUGIN && altra.pannelloTipo != P_PREST));
+            if (!v.finestre.empty() || ctrlAttivo || aiAttivo || logiAttivo || wplugAttivo || prestAttivo || (v.avvio == AVVIO_LAUNCHER && lAperto && !lChiusura && !lModoGiochi) || (v.avvio == AVVIO_GIOCHI && lAperto && !lChiusura && lModoGiochi)) {
                 pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.85f * sc) : D2D1::ColorF(0, 0, 0, 0.62f * sc));
                 const int linee = (int)std::clamp<size_t>(v.finestre.size(), 1, 3);
                 const float lung = (linee == 1 ? 12.0f : 7.0f) * dpi, spazio = 3.0f * dpi, alto = 2.4f * dpi;
@@ -3177,6 +3217,11 @@ private:
                 } else {
                     etichettaTesto = L"Logitech";
                 }
+            } else if (v.avvio == AVVIO_PREST) {
+                wchar_t b[96];
+                swprintf(b, 96, testi::t(L"Prestazioni \u00b7 CPU %d%% \u00b7 RAM %d%%", L"Performance \u00b7 CPU %d%% \u00b7 RAM %d%%"),
+                         (int)std::lround(perfStato.cpu), (int)std::lround(perfStato.ram));
+                etichettaTesto = b;
             } else if (eWPlugin(v.avvio)) {
                 const wplugin::Widget* pw = trovaWPlugin(idWPlugin(v.avvio));
                 etichettaTesto = (pw && !pw->tooltip.empty()) ? pw->tooltip : (pw && !pw->nome.empty() ? pw->nome : v.nome);
@@ -3957,10 +4002,11 @@ private:
     }
 
     // ---- pannelli in stile iOS (al posto di quelli di Windows, che si agganciano alla barra e la fanno risalire) ----
-    enum { P_NESSUNO, P_SFONDO, P_CONTROLLO, P_NOTIFICHE, P_WIDGET, P_MIXER, P_APPUNTI, P_WIFI, P_AI, P_LOGI, P_WPLUGIN };
+    enum { P_NESSUNO, P_SFONDO, P_CONTROLLO, P_NOTIFICHE, P_WIDGET, P_MIXER, P_APPUNTI, P_WIFI, P_AI, P_LOGI, P_WPLUGIN, P_PREST };
     static const UINT WM_AI_AGGIORNATO = WM_APP + 33;
     static const UINT WM_LOGI_AGGIORNATO = WM_APP + 52;
     static const UINT WM_WPLUGIN_AGGIORNATO = WM_APP + 53;
+    static const UINT WM_PREST_AGGIORNATO = WM_APP + 54;
     ai::Monitor aiMon;
     ai::Riepilogo aiStato;
     uint64_t aiVer = 0;
@@ -3993,6 +4039,13 @@ private:
     float altezzaWPlugin() const;
     void disegnaWPlugin(bool scuro, D2D1_COLOR_F ink);
     void apriWPlugin(const std::wstring& id);
+    prestazioni::Monitor perfMon;
+    prestazioni::Dati perfStato;
+    uint64_t perfVer = 0;
+    float perfCpuVis = 0.0f, perfRamVis = 0.0f; // animati verso il valore reale
+    void sincronizzaPrest();
+    float altezzaPrest() const;
+    void disegnaPrest(bool scuro, D2D1_COLOR_F ink);
     // reti Wi-Fi (vista P_WIFI, wifi.h): ultima copia del thread, per il disegno
     wifi::Wifi wlan;
     std::vector<wifi::Rete> wlReti;
@@ -4743,10 +4796,12 @@ public:
     D2D1_RECT_F rettCentro() const;
     D2D1_RECT_F rettAI() const;
     D2D1_RECT_F rettLogi() const;
+    D2D1_RECT_F rettPrest() const;
     D2D1_RECT_F rettWPlugin(const std::wstring& id) const;
     RECT rettIsolaSchermo() const;
     RECT rettAISchermo() const;
     RECT rettLogiSchermo() const;
+    RECT rettPrestSchermo() const;
     RECT rettWPluginSchermo(const std::wstring& id) const;
     bool suIconaWPluginSchermo(POINT pt) const;
     bool isolaVisibile() const;
@@ -5007,6 +5062,66 @@ private:
         }
         if (s) s->Release();
         if (g) g->Release();
+    }
+
+    void disegnaIconaPrest(const D2D1_RECT_F& r, float alfa, bool scuro) {
+        const float d = r.right - r.left;
+        pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.16f * alfa) : D2D1::ColorF(1, 1, 1, 0.82f * alfa));
+        dc->FillRoundedRectangle({r, d * 0.24f, d * 0.24f}, pennello);
+        pennello->SetColor(D2D1::ColorF(0, 0, 0, (scuro ? 0.30f : 0.08f) * alfa));
+        dc->DrawRoundedRectangle({r, d * 0.24f, d * 0.24f}, pennello, 1.0f);
+        if (d <= 8.0f) return;
+
+        const float cpu = std::clamp(perfCpuVis, 0.0f, 100.0f);
+        const float ram = std::clamp(perfRamVis, 0.0f, 100.0f);
+        const float cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+        const float ra = d * 0.335f;
+        const float sw = std::max(1.8f, d * 0.072f);
+
+        auto colFor = [&](float v) -> D2D1_COLOR_F {
+            if (v >= 85.0f) return D2D1::ColorF(0.96f, 0.33f, 0.28f, alfa);
+            if (v >= 60.0f) return D2D1::ColorF(0.98f, 0.67f, 0.16f, alfa);
+            return D2D1::ColorF(0.26f, 0.82f, 0.48f, alfa);
+        };
+
+        // anello CPU (esterno)
+        pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.14f * alfa) : D2D1::ColorF(0, 0, 0, 0.10f * alfa));
+        dc->DrawEllipse({{cx, cy}, ra, ra}, pennello, sw);
+        disegnaArcoAnello(cx, cy, ra, sw, -(float)M_PI / 2.0f, 2.0f * (float)M_PI * (cpu / 100.0f), colFor(cpu));
+
+        // anello RAM (interno)
+        const float ra2 = ra - sw * 1.35f;
+        if (ra2 > d * 0.12f) {
+            const float sw2 = std::max(1.3f, sw * 0.72f);
+            pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.10f * alfa) : D2D1::ColorF(0, 0, 0, 0.07f * alfa));
+            dc->DrawEllipse({{cx, cy}, ra2, ra2}, pennello, sw2);
+            disegnaArcoAnello(cx, cy, ra2, sw2, -(float)M_PI / 2.0f, 2.0f * (float)M_PI * (ram / 100.0f),
+                              D2D1::ColorF(0.34f, 0.67f, 1.0f, alfa));
+        }
+
+        // testo centrale CPU%
+        wchar_t b[16];
+        swprintf(b, 16, L"%d", (int)std::lround(cpu));
+        IDWriteTextLayout* lay = nullptr;
+        if (SUCCEEDED(fdw->CreateTextLayout(b, (UINT32)wcslen(b), fmtNome, 100, 60, &lay))) {
+            lay->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            lay->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            lay->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            DWRITE_TEXT_METRICS tm{};
+            lay->GetMetrics(&tm);
+            const float maxW = d * 0.34f;
+            const float maxH = d * 0.28f;
+            const float scT = std::min(maxW / std::max(1.0f, tm.widthIncludingTrailingWhitespace),
+                                       maxH / std::max(1.0f, tm.height));
+            D2D1_MATRIX_3X2_F orig{};
+            dc->GetTransform(&orig);
+            dc->SetTransform(D2D1::Matrix3x2F::Scale(scT, scT, {cx, cy}) * orig);
+            pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.92f * alfa) : D2D1::ColorF(0.12f, 0.14f, 0.18f, 0.88f * alfa));
+            lay->SetMaxWidth(100); lay->SetMaxHeight(60);
+            dc->DrawTextLayout({cx - 50.0f, cy - 30.0f}, lay, pennello);
+            dc->SetTransform(orig);
+            lay->Release();
+        }
     }
 
     void disegnaIconaAI(const D2D1_RECT_F& r, float alfa, bool scuro) {
@@ -5302,9 +5417,28 @@ private:
                 dc->DrawLine({cx - hw, cy + off}, {cx - hw - pinL, cy + off}, pennello, swC, tratto);
                 dc->DrawLine({cx + hw, cy + off}, {cx + hw + pinL, cy + off}, pennello, swC, tratto);
             }
-            pennello->SetColor(acc);
-            dc->FillRoundedRectangle({{cx - hw * 0.46f, cy - hw * 0.46f, cx + hw * 0.46f, cy + hw * 0.46f},
-                                      d * 0.02f * s, d * 0.02f * s}, pennello);
+            // barre interne: mostrano il carico quando c'e' un anello/percentuale, altrimenti un quadrato pieno
+            if (haAnello) {
+                const float vUso = std::clamp(w.iconaAnello, 0, 100) / 100.0f;
+                const float bx0 = cx - hw * 0.52f, bx1 = cx + hw * 0.52f;
+                const float by0 = cy - hw * 0.42f, by1 = cy + hw * 0.42f;
+                const float gap = d * 0.022f * s;
+                const int nBar = 3;
+                const float bw = ((bx1 - bx0) - gap * (nBar - 1)) / nBar;
+                for (int bi = 0; bi < nBar; bi++) {
+                    const float t = (nBar == 1) ? vUso : (vUso * nBar - bi);
+                    const float hBar = std::clamp(t, 0.08f, 1.0f) * (by1 - by0);
+                    const float x0 = bx0 + bi * (bw + gap);
+                    pennello->SetColor(D2D1::ColorF(acc.r, acc.g, acc.b, 0.35f * alfa));
+                    dc->FillRoundedRectangle({{x0, by0, x0 + bw, by1}, d * 0.012f * s, d * 0.012f * s}, pennello);
+                    pennello->SetColor(acc);
+                    dc->FillRoundedRectangle({{x0, by1 - hBar, x0 + bw, by1}, d * 0.012f * s, d * 0.012f * s}, pennello);
+                }
+            } else {
+                pennello->SetColor(acc);
+                dc->FillRoundedRectangle({{cx - hw * 0.46f, cy - hw * 0.46f, cx + hw * 0.46f, cy + hw * 0.46f},
+                                          d * 0.02f * s, d * 0.02f * s}, pennello);
+            }
         } else if (w.iconaGlyph == L"ring" && !haAnello) {
             const float ra = d * 0.28f, sw = std::max(1.8f, d * 0.07f);
             pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.15f * alfa) : D2D1::ColorF(0, 0, 0, 0.10f * alfa));
@@ -5427,6 +5561,7 @@ private:
         if (v.avvio == AVVIO_CONTROLLO) { apriCentro(P_CONTROLLO); return; }
         if (v.avvio == AVVIO_AI) { aiLetto = true; dirty = true; apriCentro(P_AI); return; }
         if (v.avvio == AVVIO_LOGI) { apriCentro(P_LOGI); return; }
+        if (v.avvio == AVVIO_PREST) { apriCentro(P_PREST); return; }
         if (eWPlugin(v.avvio)) { apriWPlugin(idWPlugin(v.avvio)); return; }
         if (v.avvio == AVVIO_PILA) { apriPila(v); return; }
         if (v.avvio == AVVIO_CESTINO) { ShellExecuteW(nullptr, L"open", L"shell:RecycleBinFolder", nullptr, nullptr, SW_SHOWNORMAL); return; }
@@ -5623,7 +5758,7 @@ private:
         const bool libero = premuta < 0 && !trascinando && menu::aperti == 0 && !lAperto && nessunaScheda() && attivo;
         const int s = (mouseDentro && mouseSulDock && libero) ? sopra : -1;
         const bool conFinestre = s >= 0 && s < (int)voci.size() && !voci[s].uscente && !voci[s].finestre.empty() && !anteprimaPropriaASchermoIntero(s) &&
-                                 voci[s].avvio != AVVIO_LAUNCHER && voci[s].avvio != AVVIO_GIOCHI && voci[s].avvio != AVVIO_CONTROLLO && voci[s].avvio != AVVIO_AI && voci[s].avvio != AVVIO_LOGI && !eWPlugin(voci[s].avvio);
+                                 voci[s].avvio != AVVIO_LAUNCHER && voci[s].avvio != AVVIO_GIOCHI && voci[s].avvio != AVVIO_CONTROLLO && voci[s].avvio != AVVIO_AI && voci[s].avvio != AVVIO_LOGI && voci[s].avvio != AVVIO_PREST && !eWPlugin(voci[s].avvio);
         if (s != antCandidata) { antCandidata = s; antSopraT = ora; }
         if (ant.aperta()) {
             ant.riconcilia();   // (via le schede delle finestre chiuse, anche con il mouse sopra)
@@ -5799,6 +5934,21 @@ private:
                 }
             }
             else if (s == 6) impostaAIAvvisi(!aiAvvisi);
+            return;
+        }
+        if (v.avvio == AVVIO_PREST) {
+            std::vector<menu::Voce> vv = {
+                menu::titolo(testi::t(L"Monitor prestazioni", L"Performance monitor")),
+                menu::voce(testi::t(L"Apri monitor", L"Open monitor"), 1),
+                menu::separatore(),
+                menu::voce(testi::t(L"Gestione attivita'", L"Task Manager"), 2),
+                menu::voce(testi::t(L"Monitoraggio risorse", L"Resource Monitor"), 3),
+            };
+            SetForegroundWindow(icone);
+            const int s = (int)menu::mostra(vv, puntoMenu(pt), icone, lato == 0);
+            if (s == 1) apriCentro(P_PREST);
+            else if (s == 2) ShellExecuteW(nullptr, L"open", L"taskmgr.exe", nullptr, nullptr, SW_SHOWNORMAL);
+            else if (s == 3) ShellExecuteW(nullptr, L"open", L"resmon.exe", nullptr, nullptr, SW_SHOWNORMAL);
             return;
         }
         if (v.avvio == AVVIO_LOGI) {
@@ -6133,6 +6283,7 @@ private:
             case WM_AI_AGGIORNATO: d->sincronizzaAI(); return 0;
             case WM_LOGI_AGGIORNATO: d->sincronizzaLogi(); return 0;
             case WM_WPLUGIN_AGGIORNATO: d->sincronizzaWPlugin(); return 0;
+            case WM_PREST_AGGIORNATO: d->sincronizzaPrest(); return 0;
             case WM_APPBAR: if (w == ABN_POSCHANGED && d->appbarOk) d->aggiornaAppbar(); return 0;   // un'altra appbar si e' spostata
             case WM_LAVORO_FATTO: { if (!consegna::riprendi(h, m, (const void*)l)) return 0; Sottofondo* s = (Sottofondo*)l; s->applica(); delete s; return 0; }
             case WM_DISPLAYCHANGE: d->cambiaSchermo(); return 0;
