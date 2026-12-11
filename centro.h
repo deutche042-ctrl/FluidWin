@@ -4129,20 +4129,32 @@ inline LRESULT CALLBACK Motore::procPannello(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         case WM_LBUTTONUP: {
             if (d->trascinaVolume || d->trascinaLum || d->trascinaMixer >= 0) { d->trascinaVolume = d->trascinaLum = false; d->trascinaMixer = -1; ReleaseCapture(); }
-            else { const int e = d->elementoIn(x, y); if (e >= 0 && e == d->pPremuto) d->eseguiPannello(d->elementi[e]); }
+            else {
+                const int e = d->elementoIn(x, y);
+                if (e >= 0 && e == d->pPremuto) {
+                    // app in background: clic sinistro = menu (chiudi/esci/termina), come richiesto
+                    if (d->elementi[e].azione == A_APP) {
+                        POINT pt{(LONG)x, (LONG)y}; ClientToScreen(h, &pt);
+                        const int indice = d->elementi[e].indice;
+                        if (indice >= 0 && indice < (int)d->appSfondo.size())
+                            d->menuAppSfondo(d->appSfondo[indice], pt, h);
+                    } else {
+                        d->eseguiPannello(d->elementi[e]);
+                    }
+                }
+            }
             d->pPremuto = -1; d->pDirty = true;
             return 0;
         }
-        case WM_RBUTTONUP: {   // app in background: menu con l'alternativa del pannello di Windows
+        case WM_RBUTTONUP: {   // app in background: clic destro = apri/focalizza l'app
             const int e = d->elementoIn(x, y);
             if (e >= 0 && d->elementi[e].azione == A_RETE) { d->chiudiPannello(); apriPagina(L"ms-settings:network-status"); return 0; }
             if (e >= 0 && d->elementi[e].azione == A_BLUETOOTH) { d->chiudiPannello(); apriPagina(L"ms-settings:bluetooth"); return 0; }
             if (e < 0 || d->elementi[e].azione != A_APP) return 0;
-            POINT pt{(LONG)x, (LONG)y}; ClientToScreen(h, &pt);
             const int indice = d->elementi[e].indice;
             if (indice < 0 || indice >= (int)d->appSfondo.size()) return 0;
-            d->menuAppSfondo(d->appSfondo[indice], pt, h);   // il menu della barra di Windows per quell'app
-            d->pDirty = true;
+            d->chiudiPannello();
+            d->apriAppSfondo(d->appSfondo[indice]);
             return 0;
         }
         case WM_MOUSEWHEEL:
