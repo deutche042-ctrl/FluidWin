@@ -43,12 +43,23 @@ jobs:
         run: |
           set -euo pipefail
           windres icona.rc -O coff -o icona.o
+          set +e
           g++ -O2 -std=gnu++20 -Wall -municode -mwindows fluidwin.cpp icona.o -o FluidWin.exe \
             -ld3d11 -ldxgi -ldcomp -ld3dcompiler -ld2d1 -ldwrite -ldwmapi -luser32 -lgdi32 \
             -lshell32 -lole32 -loleaut32 -lversion -lpropsys -luuid -liphlpapi -lwindowscodecs \
             -lruntimeobject -lpowrprof -lshlwapi -lshcore -lsetupapi -lwinmm -ldxva2 -lwinhttp \
-            -lcomdlg32 -lbcrypt -static
-          ls -lh FluidWin.exe
+            -lcomdlg32 -lbcrypt -static 2>&1 | tee build.log
+          rc=${PIPESTATUS[0]}
+          echo "BUILD_EXIT_CODE=$rc"
+          exit $rc
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ github.sha }}
+          path: build.log
+          retention-days: 1
 
       - name: Upload FluidWin.exe
         uses: actions/upload-artifact@v4
