@@ -116,7 +116,7 @@ inline auto Motore::apriPannello(int tipo) -> void {
     // spazio vero accanto all'icona del centro di controllo (schermi bassi, scala al 150%: 1080 px sono 720 punti):
     // nessuna vista lo supera. Il pannello sta dal lato interno del dock: sopra l'icona (dock in basso), sotto (in alto),
     // alla sua destra o alla sua sinistra (ai lati, col fondo all'altezza del fondo dell'icona)
-    const RECT ic = aSchermo(tipo == P_AI ? rettAI() : tipo == P_LOGI ? rettLogi() : tipo == P_WPLUGIN ? rettWPlugin(wplugIdAperto) : rettCentro());
+    const RECT ic = aSchermo(tipo == P_AI ? rettAI() : tipo == P_LOGI ? rettLogi() : tipo == P_PREST ? rettPrest() : tipo == P_WPLUGIN ? rettWPlugin(wplugIdAperto) : rettCentro());
     const int stacco = (int)std::round(PAD + 10 * dpi);
     int y1 = ic.top - stacco;   // (bordo in basso del pannello; col dock in alto e' quello in alto)
     if (lato == 1) y1 = ic.bottom + stacco;
@@ -184,6 +184,7 @@ inline auto Motore::preparaVista(int tipo) -> void {
     else if (tipo == P_AI) { aiStato = aiMon.copia(); aiVer = aiMon.versione.load(); aiLetto = true; aiScroll = 0; dirty = true; }
     else if (tipo == P_LOGI) { logiStato = logiMon.copia(); logiVer = logiMon.versione.load(); logiScroll = 0; logiMon.aggiornaOra(); dirty = true; }
     else if (tipo == P_WPLUGIN) { wplugStato = wplugMon.copia(); wplugVer = wplugMon.versione.load(); wplugScroll = 0; dirty = true; }
+    else if (tipo == P_PREST) { perfStato = perfMon.copia(); perfVer = perfStato.versione; dirty = true; }
 }
 
 // altezza di tutta la vista (con la testata per quelle interne), mai oltre lo spazio sopra il dock
@@ -199,6 +200,7 @@ inline auto Motore::altezzaVista(int tipo) const -> float {
     else if (tipo == P_AI) h = altezzaAI();
     else if (tipo == P_LOGI) h = altezzaLogi();
     else if (tipo == P_WPLUGIN) h = altezzaWPlugin();
+    else if (tipo == P_PREST) h = altezzaPrest();
     else h = altezzaControllo();
     h = std::min(h, altezzaMassimaP());
     // dock ai lati: ogni vista prende tutta l'altezza del vetro del dock (il centro di controllo, ingrandito di
@@ -216,7 +218,7 @@ inline auto Motore::altezzaVista(int tipo) const -> float {
 inline auto Motore::cambiaVista(int tipo, D2D1_POINT_2F origine) -> void {
     if (pannelloTipo == P_NESSUNO || pChiusura || tipo == pannelloTipo) return;
     vistaPrima = pannelloTipo; phPrima = PH;
-    vistaAvanti = tipo != P_CONTROLLO && tipo != P_AI && tipo != P_LOGI && tipo != P_WPLUGIN;
+    vistaAvanti = tipo != P_CONTROLLO && tipo != P_AI && tipo != P_LOGI && tipo != P_PREST && tipo != P_WPLUGIN;
     if (vistaAvanti) origineVista = origineRitorno = origine;
     preparaVista(tipo);
     pannelloTipo = tipo;
@@ -227,7 +229,7 @@ inline auto Motore::cambiaVista(int tipo, D2D1_POINT_2F origine) -> void {
     pAnimazione = true; pDirty = true;
 }
 
-inline auto Motore::tornaIndietro() -> void { if (pannelloTipo != P_CONTROLLO && pannelloTipo != P_AI && pannelloTipo != P_LOGI && pannelloTipo != P_WPLUGIN && pannelloTipo != P_NESSUNO) cambiaVista(P_CONTROLLO, origineRitorno); }
+inline auto Motore::tornaIndietro() -> void { if (pannelloTipo != P_CONTROLLO && pannelloTipo != P_AI && pannelloTipo != P_LOGI && pannelloTipo != P_PREST && pannelloTipo != P_WPLUGIN && pannelloTipo != P_NESSUNO) cambiaVista(P_CONTROLLO, origineRitorno); }
 
 inline auto Motore::inTransizione() const -> bool { return tVista >= 0; }
 
@@ -427,7 +429,7 @@ inline auto Motore::posizionaPannello(double k) -> void {
     {   // nasce piccolo sopra l'icona del centro di controllo nel dock e cresce (senza piegarsi)
     {   // nasce piccolo accanto all'icona del centro di controllo nel dock e cresce (senza piegarsi), dal bordo verso il dock
         const float s = (float)(0.10 + 0.90 * k);
-        const RECT ic = aSchermo(pannelloTipo == P_AI ? rettAI() : pannelloTipo == P_LOGI ? rettLogi() : pannelloTipo == P_WPLUGIN ? rettWPlugin(wplugIdAperto) : rettCentro());
+        const RECT ic = aSchermo(pannelloTipo == P_AI ? rettAI() : pannelloTipo == P_LOGI ? rettLogi() : pannelloTipo == P_PREST ? rettPrest() : pannelloTipo == P_WPLUGIN ? rettWPlugin(wplugIdAperto) : rettCentro());
         const float ax = std::clamp((ic.left + ic.right) / 2.0f - (float)r.left, 0.0f, pw), ay = std::clamp((ic.top + ic.bottom) / 2.0f - (float)r.top, 0.0f, ph);
         const D2D1_POINT_2F p = lato == 1 ? D2D1_POINT_2F{ax, 0} : lato == 2 ? D2D1_POINT_2F{0, ay} : lato == 3 ? D2D1_POINT_2F{pw, ay} : D2D1_POINT_2F{ax, ph};
         m = D2D1::Matrix3x2F::Scale(s, s, p);
@@ -627,6 +629,7 @@ inline auto Motore::disegnaVista(int tipo, float h, bool scuro, D2D1_COLOR_F ink
     else if (tipo == P_AI) disegnaAI(scuro, ink);
     else if (tipo == P_LOGI) disegnaLogi(scuro, ink);
     else if (tipo == P_WPLUGIN) disegnaWPlugin(scuro, ink);
+    else if (tipo == P_PREST) disegnaPrest(scuro, ink);
     else {
         const float testa = std::round(TESTA * dpi);
         disegnaTesta(tipo, scuro, ink);
@@ -2089,6 +2092,102 @@ inline auto Motore::disegnaLogi(bool scuro, D2D1_COLOR_F ink) -> void {
     pennello->SetColor(ink);
     scrivi(testi::t(L"Apri Logitech G HUB", L"Open Logitech G HUB"), fmtVoce, {m, rPiede.top, PW - m - 20 * dpi, rPiede.bottom});
     chevronDestra(PW - m - 4 * dpi, (rPiede.top + rPiede.bottom) / 2);
+}
+
+// ---- Monitor prestazioni (CPU/RAM/disco/rete) ----
+inline auto Motore::sincronizzaPrest() -> void {
+    const auto nuovo = perfMon.copia();
+    const bool changed = (nuovo.versione != perfVer);
+    perfStato = nuovo;
+    perfVer = nuovo.versione;
+    if (!changed) return;
+    dirty = true;
+    if (pannelloTipo == P_PREST && !pChiusura) pDirty = true;
+}
+
+inline auto Motore::altezzaPrest() const -> float {
+    return std::min(altezzaMassimaP(), std::round(338.0f * dpi));
+}
+
+inline auto Motore::disegnaPrest(bool scuro, D2D1_COLOR_F ink) -> void {
+    const float m = 16.0f * dpi;
+    const float rp = std::max(6.0f, raggio::vetro() - 10.0f) * dpi;
+    const D2D1_COLOR_F tenue = {ink.r, ink.g, ink.b, ink.a * 0.60f};
+    const D2D1_COLOR_F scheda = scuro ? D2D1::ColorF(1, 1, 1, 0.08f) : D2D1::ColorF(1, 1, 1, 0.52f);
+    const D2D1_COLOR_F track = scuro ? D2D1::ColorF(1, 1, 1, 0.12f) : D2D1::ColorF(0, 0, 0, 0.08f);
+
+    // header
+    pennello->SetColor(ink);
+    scrivi(testi::t(L"Prestazioni", L"Performance"), fmtTitolo, {m, 12.0f * dpi, PW - m, 36.0f * dpi});
+    wchar_t sub2[128];
+    swprintf(sub2, 128, L"CPU %d%%  \x00B7  RAM %d%%", (int)std::lround(perfStato.cpu), (int)std::lround(perfStato.ram));
+    pennello->SetColor(tenue);
+    scrivi(sub2, fmtSotto, {m, 36.0f * dpi, PW - m, 54.0f * dpi});
+
+    auto colUso = [&](float v) -> D2D1_COLOR_F {
+        if (v >= 85.0f) return D2D1::ColorF(0.96f, 0.33f, 0.28f, 1.0f);
+        if (v >= 60.0f) return D2D1::ColorF(0.98f, 0.67f, 0.16f, 1.0f);
+        return D2D1::ColorF(0.26f, 0.82f, 0.48f, 1.0f);
+    };
+
+    auto disegnaRiga = [&](float top, const std::wstring& titolo, const std::wstring& valore,
+                           const std::wstring& dettaglio, float pct, D2D1_COLOR_F col) {
+        const D2D1_RECT_F r = {m, top, PW - m, top + 56.0f * dpi};
+        pennello->SetColor(scheda);
+        dc->FillRoundedRectangle({r, rp, rp}, pennello);
+        pennello->SetColor(ink);
+        scrivi(titolo, fmtVoce, {r.left + 14.0f * dpi, r.top + 9.0f * dpi, r.right - 90.0f * dpi, r.top + 29.0f * dpi});
+        pennello->SetColor(col);
+        scrivi(valore, fmtVoce, {r.right - 86.0f * dpi, r.top + 9.0f * dpi, r.right - 14.0f * dpi, r.top + 29.0f * dpi});
+        pennello->SetColor(tenue);
+        scrivi(dettaglio, fmtSotto, {r.left + 14.0f * dpi, r.top + 30.0f * dpi, r.right - 14.0f * dpi, r.top + 47.0f * dpi});
+        const D2D1_RECT_F tr = {r.left + 14.0f * dpi, r.bottom - 9.0f * dpi, r.right - 14.0f * dpi, r.bottom - 5.0f * dpi};
+        pennello->SetColor(track);
+        dc->FillRoundedRectangle({tr, 2.0f * dpi, 2.0f * dpi}, pennello);
+        const float w = std::max(0.0f, (tr.right - tr.left) * (std::clamp(pct, 0.0f, 100.0f) / 100.0f));
+        if (w > 0.5f) {
+            pennello->SetColor(col);
+            dc->FillRoundedRectangle({{tr.left, tr.top, tr.left + w, tr.bottom}, 2.0f * dpi, 2.0f * dpi}, pennello);
+        }
+    };
+
+    float y = 60.0f * dpi;
+
+    // CPU
+    wchar_t vCpu[32]; swprintf(vCpu, 32, L"%d%%", (int)std::lround(perfStato.cpu));
+    disegnaRiga(y, testi::t(L"CPU", L"CPU"), vCpu,
+                testi::t(L"Utilizzo processore", L"Processor usage"), perfStato.cpu, colUso(perfStato.cpu));
+    y += 62.0f * dpi;
+
+    // RAM
+    wchar_t vRam[32]; swprintf(vRam, 32, L"%d%%", (int)std::lround(perfStato.ram));
+    std::wstring dRam = prestazioni::fmtByte(perfStato.ramUsata) + L" / " + prestazioni::fmtByte(perfStato.ramTotale);
+    disegnaRiga(y, testi::t(L"Memoria", L"Memory"), vRam, dRam, perfStato.ram, D2D1::ColorF(0.34f, 0.67f, 1.0f, 1.0f));
+    y += 62.0f * dpi;
+
+    // Disco
+    float diskPct = 0.0f;
+    if (perfStato.discoTotale > 0) diskPct = (float)((double)perfStato.discoUsato * 100.0 / (double)perfStato.discoTotale);
+    wchar_t vDisk[32]; swprintf(vDisk, 32, L"%d%%", (int)std::lround(diskPct));
+    std::wstring dDisk = prestazioni::fmtByte(perfStato.discoUsato) + L" / " + prestazioni::fmtByte(perfStato.discoTotale);
+    disegnaRiga(y, testi::t(L"Disco sistema", L"System disk"), vDisk, dDisk, diskPct, colUso(diskPct));
+    y += 62.0f * dpi;
+
+    // Rete
+    const D2D1_RECT_F rNet = {m, y, PW - m, y + 56.0f * dpi};
+    pennello->SetColor(scheda);
+    dc->FillRoundedRectangle({rNet, rp, rp}, pennello);
+    pennello->SetColor(ink);
+    scrivi(testi::t(L"Rete", L"Network"), fmtVoce, {rNet.left + 14.0f * dpi, rNet.top + 9.0f * dpi, rNet.right - 14.0f * dpi, rNet.top + 29.0f * dpi});
+    std::wstring dNet = L"\x2193 " + prestazioni::fmtByteSec(perfStato.netRxSec) + L"    \x2191 " + prestazioni::fmtByteSec(perfStato.netTxSec);
+    pennello->SetColor(tenue);
+    scrivi(dNet, fmtSotto, {rNet.left + 14.0f * dpi, rNet.top + 30.0f * dpi, rNet.right - 14.0f * dpi, rNet.top + 49.0f * dpi});
+    y += 62.0f * dpi;
+
+    // footer / uptime
+    const std::wstring up = testi::t(L"Tempo di attivita': ", L"Uptime: ") + prestazioni::fmtDurata(perfStato.uptimeMs);
+    pennello->SetColor(tenue);
+    scrivi(up, fmtSotto, {m, PH - 28.0f * dpi, PW - m, PH - 8.0f * dpi});
 }
 
 // ---- Widget personalizzati (JSON) ----
@@ -4109,6 +4208,14 @@ inline auto Motore::rettWPlugin(const std::wstring& id) const -> D2D1_RECT_F {
     return {x, yb - S, x + S, yb};
 }
 
+inline auto Motore::rettPrest() const -> D2D1_RECT_F {
+    const auto pos = posizioniRiposo();
+    float x = W - S * 2 - GAP - 12 * dpi;
+    for (size_t i = 0; i < voci.size() && i < pos.size(); i++) if (voci[i].avvio == AVVIO_PREST) { x = pos[i]; break; }
+    const float yb = yBaseRiposo();
+    return {x, yb - S, x + S, yb};
+}
+
 // ... sullo schermo (per i banner delle notifiche, che escono da li', e per i clic sull'icona a pannello aperto)
 inline auto Motore::rettIsolaSchermo() const -> RECT {
     const D2D1_RECT_F r = rettCentro();
@@ -4124,6 +4231,12 @@ inline auto Motore::rettAISchermo() const -> RECT {
 inline auto Motore::rettLogiSchermo() const -> RECT {
     if (!mostraLogi) return RECT{};
     const D2D1_RECT_F r = rettLogi();
+    return aSchermo({r.left, r.top - PAD, r.right, r.bottom + PAD});
+}
+
+inline auto Motore::rettPrestSchermo() const -> RECT {
+    if (!mostraPrest) return RECT{};
+    const D2D1_RECT_F r = rettPrest();
     return aSchermo({r.left, r.top - PAD, r.right, r.bottom + PAD});
 }
 
@@ -4156,8 +4269,8 @@ inline auto Motore::apriCentro(int tipo) -> void {
     if (lAperto) { if (!lChiusura) chiudiLauncher(); if (dopo != 2) apriDopo(2, tipo); return; }
     usa(0);
     if (pannelloTipo != P_NESSUNO && !pChiusura) {
-        if (pannelloTipo == tipo || (tipo == P_CONTROLLO && pannelloTipo != P_AI && pannelloTipo != P_LOGI && pannelloTipo != P_WPLUGIN)) { chiudiPannello(); return; }
-        if (tipo == P_AI || pannelloTipo == P_AI || tipo == P_LOGI || pannelloTipo == P_LOGI || tipo == P_WPLUGIN || pannelloTipo == P_WPLUGIN) { nascondiPannello(); apriPannello(tipo); return; }
+        if (pannelloTipo == tipo || (tipo == P_CONTROLLO && pannelloTipo != P_AI && pannelloTipo != P_LOGI && pannelloTipo != P_PREST && pannelloTipo != P_WPLUGIN)) { chiudiPannello(); return; }
+        if (tipo == P_AI || pannelloTipo == P_AI || tipo == P_LOGI || pannelloTipo == P_LOGI || tipo == P_PREST || pannelloTipo == P_PREST || tipo == P_WPLUGIN || pannelloTipo == P_WPLUGIN) { nascondiPannello(); apriPannello(tipo); return; }
         cambiaVista(tipo, {PW / 2, PH / 2});   // (da fuori: la vista nuova si apre dal centro)
         return;
     }
