@@ -3687,10 +3687,16 @@ void Motore::menuAppSfondo(const AppSfondo& a, POINT pt, HWND prop) {
         if (!comandi.empty()) voci.push_back(menu::separatore());
         if (registro) { char b[120]; snprintf(b, 120, "app in background: %zu comandi dell'app (trovati con %s)", comandi.size(), come); registro(b); }
     }
+    const bool eFluidWin = (a.avvio == L"*fluidwin");
     if (!fin.empty()) {
         if (!voci.back().separatore && !voci.back().titolo) voci.push_back(menu::separatore());
         voci.push_back(menu::voce(fin.size() > 1 ? testi::t(L"Chiudi tutte le finestre", L"Close all windows")
                                                  : testi::t(L"Chiudi finestra", L"Close window"), 2));
+    }
+    if (!eFluidWin && !a.exe.empty()) {
+        if (voci.empty() || (!voci.back().separatore && !voci.back().titolo)) voci.push_back(menu::separatore());
+        voci.push_back(menu::voce(testi::t(L"Esci dall'app", L"Quit app"), 3));
+        voci.push_back(menu::voce(testi::t(L"Termina attività", L"End task"), 4));
     }
     SetForegroundWindow(prop);   // cosi' la tastiera (Esc, frecce) arriva al menu
     // processo di ogni finestra prima del menu: mentre resta aperto una puo' chiudersi e il suo HWND passare a
@@ -3708,6 +3714,70 @@ void Motore::menuAppSfondo(const AppSfondo& a, POINT pt, HWND prop) {
             DWORD p = 0;
             if (!IsWindow(fin[k]) || !GetWindowThreadProcessId(fin[k], &p) || p != pidPrima[k]) continue;
             PostMessageW(fin[k], WM_SYSCOMMAND, SC_CLOSE, 0);   // come "Chiudi finestra" della barra
+        }
+    }
+    else if (s == 3 || s == 4) {
+        const std::wstring exeM2 = minuscolo(a.exe);
+        // raccogli tutte le finestre top-level del processo (anche nascoste/tray), poi chiudi o termina
+        std::vector<HWND> tutte;
+        std::vector<DWORD> pids;
+        struct C2 { const std::wstring* exe; std::vector<HWND>* out; std::vector<DWORD>* pids; };
+        C2 c2{&exeM2, &tutte, &pids};
+        EnumWindows([](HWND h, LPARAM l) -> BOOL {
+            C2* c = reinterpret_cast<C2*>(l);
+            if (GetWindow(h, GW_OWNER)) return TRUE;
+            DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+            if (!pid) return TRUE;
+            HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (!p) return TRUE;
+            wchar_t percorso[MAX_PATH]; DWORD n = MAX_PATH; bool uguale = false;
+            if (QueryFullProcessImageNameW(p, 0, percorso, &n)) uguale = minuscolo(std::wstring(percorso, n)) == *c->exe;
+            CloseHandle(p);
+            if (!uguale) return TRUE;
+            c->out->push_back(h);
+            if (std::find(c->pids->begin(), c->pids->end(), pid) == c->pids->end()) c->pids->push_back(pid);
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&c2));
+
+        if (s == 3) {
+            // gentile: chiedi a tutte le finestre (incluse tray/nascoste) di chiudersi
+            for (HWND h : tutte) {
+                if (!IsWindow(h)) continue;
+                PostMessageW(h, WM_CLOSE, 0, 0);
+            }
+            // se non c'erano finestre, prova a terminare il processo
+            if (tutte.empty()) {
+                for (DWORD pid : pids) {
+                    HANDLE p = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+                    if (p) { TerminateProcess(p, 0); CloseHandle(p); }
+                }
+            }
+        } else {
+            // termina attivita': forza la chiusura del processo
+            // se non abbiamo trovato pids dalle finestre, cercali per nome exe
+            if (pids.empty()) {
+                HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+                if (snap != INVALID_HANDLE_VALUE) {
+                    PROCESSENTRY32W pe{}; pe.dwSize = sizeof(pe);
+                    if (Process32FirstW(snap, &pe)) {
+                        do {
+                            // confronta nome eseguibile (ultimo componente) come fallback
+                            std::wstring nomeProc = minuscolo(pe.szExeFile);
+                            const size_t barra = exeM2.find_last_of(L'\\');
+                            const std::wstring base = barra == std::wstring::npos ? exeM2 : exeM2.substr(barra + 1);
+                            if (nomeProc == base) pids.push_back(pe.th32ProcessID);
+                        } while (Process32NextW(snap, &pe));
+                    }
+                    CloseHandle(snap);
+                }
+            }
+            // prova prima WM_CLOSE, poi termina
+            for (HWND h : tutte) if (IsWindow(h)) PostMessageW(h, WM_CLOSE, 0, 0);
+            for (DWORD pid : pids) {
+                if (pid == GetCurrentProcessId()) continue;
+                HANDLE p = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+                if (p) { TerminateProcess(p, 0); CloseHandle(p); }
+            }
         }
     }
 }
