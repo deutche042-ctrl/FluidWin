@@ -3718,7 +3718,7 @@ void Motore::menuAppSfondo(const AppSfondo& a, POINT pt, HWND prop) {
     }
     else if (s == 3 || s == 4) {
         const std::wstring exeM2 = minuscolo(a.exe);
-        // raccogli tutte le finestre top-level del processo (anche nascoste/tray), poi chiudi o termina
+        // raccogli tutte le finestre top-level del processo (anche nascoste/tray) e i relativi PID
         std::vector<HWND> tutte;
         std::vector<DWORD> pids;
         struct C2 { const std::wstring* exe; std::vector<HWND>* out; std::vector<DWORD>* pids; };
@@ -3740,28 +3740,21 @@ void Motore::menuAppSfondo(const AppSfondo& a, POINT pt, HWND prop) {
         }, reinterpret_cast<LPARAM>(&c2));
 
         if (s == 3) {
-            // gentile: chiedi a tutte le finestre (incluse tray/nascoste) di chiudersi
+            // "Esci dall'app": gentile, chiedi a tutte le finestre (incluse tray/nascoste) di chiudersi.
+            // Non forza la terminazione: se l'app non risponde, l'utente puo' usare "Termina attività".
             for (HWND h : tutte) {
                 if (!IsWindow(h)) continue;
                 PostMessageW(h, WM_CLOSE, 0, 0);
             }
-            // se non c'erano finestre, prova a terminare il processo
-            if (tutte.empty()) {
-                for (DWORD pid : pids) {
-                    HANDLE p = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
-                    if (p) { TerminateProcess(p, 0); CloseHandle(p); }
-                }
-            }
         } else {
-            // termina attivita': forza la chiusura del processo
-            // se non abbiamo trovato pids dalle finestre, cercali per nome exe
+            // "Termina attività": forza la chiusura del processo.
+            // Se non abbiamo trovato PID dalle finestre, cercali per nome exe (fallback).
             if (pids.empty()) {
                 HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
                 if (snap != INVALID_HANDLE_VALUE) {
                     PROCESSENTRY32W pe{}; pe.dwSize = sizeof(pe);
                     if (Process32FirstW(snap, &pe)) {
                         do {
-                            // confronta nome eseguibile (ultimo componente) come fallback
                             std::wstring nomeProc = minuscolo(pe.szExeFile);
                             const size_t barra = exeM2.find_last_of(L'\\');
                             const std::wstring base = barra == std::wstring::npos ? exeM2 : exeM2.substr(barra + 1);
@@ -3771,10 +3764,10 @@ void Motore::menuAppSfondo(const AppSfondo& a, POINT pt, HWND prop) {
                     CloseHandle(snap);
                 }
             }
-            // prova prima WM_CLOSE, poi termina
+            // prova prima WM_CLOSE (dà all'app un attimo per salvare/staccarsi), poi termina
             for (HWND h : tutte) if (IsWindow(h)) PostMessageW(h, WM_CLOSE, 0, 0);
             for (DWORD pid : pids) {
-                if (pid == GetCurrentProcessId()) continue;
+                if (!pid || pid == GetCurrentProcessId()) continue;
                 HANDLE p = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
                 if (p) { TerminateProcess(p, 0); CloseHandle(p); }
             }
