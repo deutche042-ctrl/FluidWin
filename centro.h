@@ -1261,12 +1261,12 @@ inline DWORD WINAPI Motore::threadNotifiche(LPVOID p) {
 }
 
 inline auto Motore::chiediNotifiche() -> void {
-    if (!csNOk) {
-        InitializeCriticalSection(&csN); csNOk = true;
-        eventoN = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        // il thread solo con l'evento: senza, la sua attesa fallirebbe subito e rileggerebbe le notifiche in un ciclo
-        // continuo (R20261121-001738-S11)
-        threadNH = eventoN ? CreateThread(nullptr, 0, threadNotifiche, this, 0, nullptr) : nullptr;
+    if (!csNOk) { InitializeCriticalSection(&csN); csNOk = true; }
+    if (!eventoN) eventoN = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    // il thread solo con l'evento: senza, la sua attesa fallirebbe subito e rileggerebbe le notifiche in un ciclo
+    // continuo (R20261121-001738-S11)
+    if (!threadNH && eventoN) {
+        threadNH = CreateThread(nullptr, 0, threadNotifiche, this, 0, nullptr);
         if (threadNH) SetThreadPriority(threadNH, THREAD_PRIORITY_BELOW_NORMAL);
     }
     if (!threadNH) {   // (senza thread: come prima, sul thread principale)
@@ -1301,8 +1301,9 @@ inline auto Motore::fermaNotifiche() -> void {
     lettoreN.chiudi();
     if (!threadNH) return;
     fineN = 1; SetEvent(eventoN);
-    WaitForSingleObject(threadNH, 2000);
-    CloseHandle(threadNH); threadNH = nullptr;
+    // (thread ancora dentro leggi/PostMessageW: non si chiude l'handle ne' si azzera, altrimenti la prossima
+    // chiediNotifiche ne farebbe partire un secondo sopra lo stesso lettoreN)
+    if (WaitForSingleObject(threadNH, 2000) == WAIT_OBJECT_0) { CloseHandle(threadNH); threadNH = nullptr; }
 }
 
 inline auto Motore::quandoN(INT64 t) -> std::wstring {

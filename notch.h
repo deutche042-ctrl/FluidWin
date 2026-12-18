@@ -82,7 +82,7 @@ public:
     }
 
     ~Notch() {
-        if (fin) RevokeDragDrop(fin);
+        if (fin) { KillTimer(fin, 2); DestroyWindow(fin); fin = nullptr; }
         svuotaScaffale();
         lettore.ferma();
         libera();

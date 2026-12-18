@@ -4308,6 +4308,15 @@ static DWORD WINAPI threadTasti(LPVOID) {
     SetTimer(nullptr, 0, 15000, nullptr);
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        if (m.message == WM_TIMER) {
+            // (se il gancio e' stato staccato con Win o Alt in mano, il rilascio non e' mai arrivato: i segni
+            // restavano accesi e questo timer non rimetteva piu' il gancio. Se i tasti non sono giu', si azzerano qui)
+            if (gWinGiu && !(GetAsyncKeyState(VK_LWIN) & 0x8000) && !(GetAsyncKeyState(VK_RWIN) & 0x8000)) {
+                gWinGiu = false; gWinConAltro = false; gWinConMouse = false; gWinMaschera = false; gFrecciaPresa = 0;
+            }
+            if (gAltMaschera && !(GetAsyncKeyState(VK_LMENU) & 0x8000) && !(GetAsyncKeyState(VK_RMENU) & 0x8000)) gAltMaschera = false;
+            if (gF4Preso && !(GetAsyncKeyState(VK_F4) & 0x8000)) gF4Preso = false;
+        }
         if (m.message == WM_TIMER && !gWinGiu && !gAltMaschera && !gF4Preso && !gWinMaschera) {
             if (gHookTasti) UnhookWindowsHookEx(gHookTasti);
             gHookTasti = SetWindowsHookExW(WH_KEYBOARD_LL, suTasto, GetModuleHandleW(nullptr), 0);
@@ -5136,6 +5145,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     gOverlay = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST |
                                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                                wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, inst, nullptr);
+    if (!gOverlay) {
+        logf("finestra di overlay non creata (errore %lu)", GetLastError());
+        MessageBoxW(nullptr, testi::t(L"FluidWin non riesce a partire (finestra di overlay).", L"FluidWin cannot start (overlay window)."), L"FluidWin", MB_ICONERROR);
+        ReleaseMutex(mutex);
+        return 1;
+    }
     SetLayeredWindowAttributes(gOverlay, 0, 255, LWA_ALPHA);
     aggiornaOrigine();
     gGenioOk = gGenio.inizializza(inst);   // senza GPU disponibile resta l'animazione a molla
@@ -5174,6 +5189,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     WNDCLASSW wm{}; wm.lpfnWndProc = procMessaggi; wm.hInstance = inst; wm.lpszClassName = L"FluidWin.Messaggi";
     RegisterClassW(&wm);
     gMessaggi = CreateWindowExW(0, wm.lpszClassName, L"FluidWin", 0, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
+    if (!gMessaggi) {   // (senza questa finestra timer e messaggi non arriverebbero: meglio uscire pulito che restare a meta')
+        logf("finestra dei messaggi non creata (errore %lu)", GetLastError());
+        gDock.chiudi(); ripristinaBarra();
+        MessageBoxW(nullptr, testi::t(L"FluidWin non riesce a partire (finestra dei messaggi).", L"FluidWin cannot start (message window)."), L"FluidWin", MB_ICONERROR);
+        ReleaseMutex(mutex);
+        return 1;
+    }
     SetTimer(gMessaggi, 1, 500, nullptr);
     appunti::Cronologia::io().avvia(gMessaggi);   // cronologia degli appunti (solo in memoria)
     // Ctrl+Win+T: sempre in primo piano (se un altro programma la usa gia', resta a lui)

@@ -262,7 +262,7 @@ public:
             avviaLettura();
             SetTimer(v.fin, 2, 250, nullptr);
         } else {
-            if (v.fin) { KillTimer(v.fin, 2); nascondi(); }
+            if (v.fin) { KillTimer(v.fin, 2); if (stato == 4) stato = 0; nascondi(); }
             fermaLettura();
             coda.clear();
             const int restano = ripristinaBannerWindows();
