@@ -421,13 +421,15 @@ static UINT dpiPrincipale() { return (UINT)std::lround(vetro::dpiMonitor(Monitor
 static UINT gDpiAvvio = 96;
 
 static void logf(const char* fmt, ...) {
-    if (!gLog) return;
-    va_list a; va_start(a, fmt);
-    // (il registro lo scrivono anche i thread del ripristino: senza il lucchetto due righe insieme si mischiano)
+    // (il registro lo scrivono anche i thread del ripristino: senza il lucchetto due righe insieme si mischiano,
+    // e la chiusura all'uscita puo' arrivare mentre un thread ritardatario scrive ancora)
     AcquireSRWLockExclusive(&gLogLock);
-    fprintf(gLog, "%10.3f ", ora()); vfprintf(gLog, fmt, a); fputc('\n', gLog); fflush(gLog);
+    if (gLog) {
+        va_list a; va_start(a, fmt);
+        fprintf(gLog, "%10.3f ", ora()); vfprintf(gLog, fmt, a); fputc('\n', gLog); fflush(gLog);
+        va_end(a);
+    }
     ReleaseSRWLockExclusive(&gLogLock);
-    va_end(a);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4259,6 +4261,7 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
                 const bool solo = gWinGiu && !gWinConAltro;
                 const bool daMouse = gWinConMouse.exchange(false, std::memory_order_relaxed);
                 gWinGiu = false;
+                gFrecciaPresa = 0;   // (se il rilascio del tasto trattenuto si e' perso, Win su lo sblocca)
                 if (gWinMaschera || (daMouse && gTastoWin && viva)) {
                     gWinMaschera = false;
                     INPUT in[3]{};
@@ -4287,6 +4290,7 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
                 gWinConAltro = false;
                 gWinConMouse = false;
                 gWinMaschera = false;
+                gFrecciaPresa = 0;
             } else if (!win) {
                 gWinConAltro = true;
             }
@@ -5415,7 +5419,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (gRiavvio && gFermaGuardiano) SetEvent(gFermaGuardiano);   // (Windows gia' rimesso a posto)
         TerminateProcess(GetCurrentProcess(), 0);
     }
-    if (gLog) fclose(gLog);
+    if (gLog) { AcquireSRWLockExclusive(&gLogLock); fclose(gLog); gLog = nullptr; ReleaseSRWLockExclusive(&gLogLock); }
     gLog = nullptr;
     ReleaseMutex(mutex);
     // Riavvio: solo adesso, a Windows gia' rimesso a posto, i guardiani di questo FluidWin finiscono senza ripristinare.
