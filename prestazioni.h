@@ -268,14 +268,16 @@ inline double percentoFiletime(const FILETIME& a) {
 // Tutte le istanze di "\GPU Engine(*)\Utilization Percentage" sono per processo e per motore.
 // Si sommano per tipo di motore (3D, Copy, VideoDecode...) e si prende il motore piu' occupato:
 // e' il numero che interessa a colpo d'occhio, senza contare piu' volte lo stesso lavoro.
-inline double leggiGpu(PDH_HCOUNTER counter, std::size_t bytes) {
-    if (!counter || !bytes) return 0;
-    DWORD misura = (DWORD)bytes;
-    DWORD quante = 0;
-    std::vector<BYTE> buffer(bytes);
+inline double leggiGpu(PDH_HCOUNTER counter) {
+    if (!counter) return 0;
+    DWORD misura = 0, quante = 0;
+    // (prima la misura giusta: il numero di istanze GPU cambia con i processi aperti, e una lettura riuscita a 0%
+    // non deve far rifare la query grande a ogni giro)
+    if (PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &misura, &quante, nullptr) !=
+        static_cast<PDH_STATUS>(PDH_MORE_DATA) || !misura) return 0;
+    std::vector<BYTE> buffer(misura);
     if (PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &misura, &quante,
-                                     reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data())) != ERROR_SUCCESS ||
-        misura > buffer.size()) return 0;
+                                     reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data())) != ERROR_SUCCESS) return 0;
     std::unordered_map<std::wstring, double> perMotore;
     const auto* voci = reinterpret_cast<const PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data());
     for (DWORD i = 0; i < quante; i++) {
@@ -401,12 +403,7 @@ private:
 
             if (query) {
                 PdhCollectQueryData(query);
-                v.gpu = dettagli::leggiGpu(gpu, 32 * 1024);
-                if (!v.gpu && gpu) {   // buffer piu' grande: il numero di istanze GPU cambia con i processi aperti
-                    DWORD misura = 0, quante = 0;
-                    if (PdhGetFormattedCounterArrayW(gpu, PDH_FMT_DOUBLE, &misura, &quante, nullptr) == static_cast<PDH_STATUS>(PDH_MORE_DATA) && misura)
-                        v.gpu = dettagli::leggiGpu(gpu, misura);
-                }
+                v.gpu = dettagli::leggiGpu(gpu);
                 const double perf = dettagli::valoreSemplice(performanceCpu);
                 if (cpuMHz && perf > 0) v.cpuGHz = (double)cpuMHz * perf / 100000.0;
                 v.discoLettura = dettagli::valoreSemplice(lettura);
