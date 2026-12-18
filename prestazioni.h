@@ -338,12 +338,14 @@ private:
     void ciclo() {
         PDH_HQUERY query = nullptr;
         PDH_HCOUNTER gpu = nullptr, performanceCpu = nullptr, lettura = nullptr, scrittura = nullptr;
-        if (PdhOpenQueryW(nullptr, 0, &query) == ERROR_SUCCESS) {
-            PdhAddEnglishCounterW(query, L"\\GPU Engine(*)\\Utilization Percentage", 0, &gpu);
-            PdhAddEnglishCounterW(query, L"\\Processor Information(_Total)\\% Processor Performance", 0, &performanceCpu);
-            PdhAddEnglishCounterW(query, L"\\PhysicalDisk(_Total)\\Disk Read Bytes/sec", 0, &lettura);
-            PdhAddEnglishCounterW(query, L"\\PhysicalDisk(_Total)\\Disk Write Bytes/sec", 0, &scrittura);
-            PdhCollectQueryData(query);
+        bool queryOk = PdhOpenQueryW(nullptr, 0, &query) == ERROR_SUCCESS;
+        if (queryOk) {
+            if (PdhAddEnglishCounterW(query, L"\\GPU Engine(*)\\Utilization Percentage", 0, &gpu) != ERROR_SUCCESS) gpu = nullptr;
+            if (PdhAddEnglishCounterW(query, L"\\Processor Information(_Total)\\% Processor Performance", 0, &performanceCpu) != ERROR_SUCCESS) performanceCpu = nullptr;
+            if (PdhAddEnglishCounterW(query, L"\\PhysicalDisk(_Total)\\Disk Read Bytes/sec", 0, &lettura) != ERROR_SUCCESS) lettura = nullptr;
+            if (PdhAddEnglishCounterW(query, L"\\PhysicalDisk(_Total)\\Disk Write Bytes/sec", 0, &scrittura) != ERROR_SUCCESS) scrittura = nullptr;
+            queryOk = PdhCollectQueryData(query) == ERROR_SUCCESS;   // (prima raccolta: serve per avere un valore al giro dopo)
+            if (!queryOk) { PdhCloseQuery(query); query = nullptr; }
         }
 
         DWORD cpuMHz = 0;
@@ -401,8 +403,7 @@ private:
                 v.ramUsata = mem.ullTotalPhys - mem.ullAvailPhys;
             }
 
-            if (query) {
-                PdhCollectQueryData(query);
+            if (query && PdhCollectQueryData(query) == ERROR_SUCCESS) {
                 v.gpu = dettagli::leggiGpu(gpu);
                 const double perf = dettagli::valoreSemplice(performanceCpu);
                 if (cpuMHz && perf > 0) v.cpuGHz = (double)cpuMHz * perf / 100000.0;

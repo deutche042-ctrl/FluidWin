@@ -432,6 +432,14 @@ static void logf(const char* fmt, ...) {
     ReleaseSRWLockExclusive(&gLogLock);
 }
 
+// (per chi deve solo sapere se il registro e' aperto, senza tenerlo occupato)
+static bool logAttivo() {
+    AcquireSRWLockShared(&gLogLock);
+    const bool l = gLog != nullptr;
+    ReleaseSRWLockShared(&gLogLock);
+    return l;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Finestre
 
@@ -3444,7 +3452,18 @@ static void mostraDesktopFluidwin() {
     struct Ridotta { HWND h; DWORD pid; std::wstring classe; };
     static std::vector<Ridotta> ridotte;
     static bool attivo = false;
-    if (attivo) {
+    // (si guarda sempre cosa e' visibile adesso: se mentre il desktop e' mostrato si apre una finestra
+    // nuova, il prossimo Win+D la riduce anche lei invece di lasciarla sopra le altre)
+    std::vector<Ridotta> candidate;
+    for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
+        if (!IsWindow(h) || !IsWindowVisible(h) || IsIconic(h) || !finestraApp(h)) continue;
+        DWORD cl = 0;
+        if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cl, sizeof(cl))) && cl) continue;
+        wchar_t c[64] = L""; DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid); GetClassNameW(h, c, 64);
+        candidate.push_back({h, pid, c});
+    }
+    if (attivo && candidate.empty()) {
         for (auto it = ridotte.rbegin(); it != ridotte.rend(); ++it) {
             const Ridotta& r = *it;
             if (!IsWindow(r.h)) continue;
@@ -3455,16 +3474,6 @@ static void mostraDesktopFluidwin() {
         ridotte.clear(); attivo = false;
         return;
     }
-    ridotte.clear();
-    std::vector<Ridotta> candidate;
-    for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
-        if (!IsWindow(h) || !IsWindowVisible(h) || IsIconic(h) || !finestraApp(h)) continue;
-        DWORD cl = 0;
-        if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cl, sizeof(cl))) && cl) continue;
-        wchar_t c[64] = L""; DWORD pid = 0;
-        GetWindowThreadProcessId(h, &pid); GetClassNameW(h, c, 64);
-        candidate.push_back({h, pid, c});
-    }
     for (const Ridotta& r : candidate) {
         if (!IsWindow(r.h)) continue;
         wchar_t c[64] = L""; DWORD pid = 0;
@@ -3473,7 +3482,7 @@ static void mostraDesktopFluidwin() {
         if (!riduciDalDock(r.h)) PostMessageW(r.h, WM_SYSCOMMAND, SC_MINIMIZE, 0);
         ridotte.push_back(r);
     }
-    attivo = !ridotte.empty();
+    attivo = !candidate.empty();
 }
 
 static void suFineCattura(HWND figlia) {
@@ -3906,6 +3915,7 @@ static std::atomic<bool> gWinGiu{false}, gWinConAltro{false}, gWinConMouse{false
 static bool gWinMaschera = false, gAltMaschera = false, gF4Preso = false;
 static const ULONG_PTR FIRMA_PROVA_TASTI = 0x464C5054;   // "FLPT": tasti delle prove automatiche (solo con --log)
 static DWORD gFrecciaPresa = 0;   // Win+Su/Giu trattenuto: ripetizioni e rilascio di quella freccia restano qui
+static unsigned gCifreGiu = 0;    // cifre 0-9 giu' (solo il thread del gancio: si riallinea col timer)
 static const UINT WM_VOLUME = WM_APP + 6, WM_PANORAMICA = WM_APP + 7, WM_RICERCA = WM_APP + 8, WM_IMPOSTAZIONI = WM_APP + 9, WM_PANNELLO = WM_APP + 10, WM_CHIUDI_FG = WM_APP + 11, WM_APPUNTI = WM_APP + 46;
 // scorciatoie di FluidWin (dalle impostazioni): tasti del volume, Alt+Tab (panoramica), Win+Tab (ricerca)
 static std::atomic<bool> gTastiVolume{false}, gTastoPanoramica{false}, gTastoRicerca{false}, gTastoWin{true}, gTastoAppunti{true};
@@ -4134,16 +4144,15 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
         const bool viva = uiViva();
         // cifre giu' (riga dei numeri): una ripetizione automatica non e' una nuova pressione. Senza, la ripetizione
         // di un numero lasciato a Windows diventava Win+numero appena si liberava l'altro (R20261205-201314-S2)
-        static unsigned cifreGiu = 0;   // (solo il thread del gancio)
         bool cifraRipetuta = false;
         if (k->vkCode >= '0' && k->vkCode <= '9') {
             const unsigned b = 1u << (k->vkCode - '0');
-            cifraRipetuta = giu && (cifreGiu & b);
-            if (giu) cifreGiu |= b; else cifreGiu &= ~b;
+            cifraRipetuta = giu && (gCifreGiu & b);
+            if (giu) gCifreGiu |= b; else gCifreGiu &= ~b;
         }
         // (i tasti mandati da programmi non si toccano: anche quelli che FluidWin rimanda. Solo con --log le prove
         // automatiche di sviluppo\prove possono mandarne di "veri", con la firma FIRMA_PROVA_TASTI)
-        if (!(k->flags & LLKHF_INJECTED) || (gLog && k->dwExtraInfo == FIRMA_PROVA_TASTI)) {
+        if (!(k->flags & LLKHF_INJECTED) || (logAttivo() && k->dwExtraInfo == FIRMA_PROVA_TASTI)) {
             // tasti del volume: li gestisce FluidWin (cambia il volume e mostra il suo indicatore); quello di Windows
             // non compare. Si trattengono anche i rilasci, cosi' Windows non vede niente
             if ((k->vkCode == VK_VOLUME_UP || k->vkCode == VK_VOLUME_DOWN || k->vkCode == VK_VOLUME_MUTE) && gTastiVolume && gLauncherTasto && viva) {
@@ -4316,6 +4325,10 @@ static DWORD WINAPI threadTasti(LPVOID) {
             }
             if (gAltMaschera && !(GetAsyncKeyState(VK_LMENU) & 0x8000) && !(GetAsyncKeyState(VK_RMENU) & 0x8000)) gAltMaschera = false;
             if (gF4Preso && !(GetAsyncKeyState(VK_F4) & 0x8000)) gF4Preso = false;
+            // (anche le cifre: se il rilascio si e' perso, la prossima pressione sembrava una ripetizione ed era scartata)
+            unsigned cifre = 0;
+            for (int d = 0; d <= 9; ++d) if (GetAsyncKeyState('0' + d) & 0x8000) cifre |= 1u << d;
+            gCifreGiu = cifre;
         }
         if (m.message == WM_TIMER && !gWinGiu && !gAltMaschera && !gF4Preso && !gWinMaschera) {
             if (gHookTasti) UnhookWindowsHookEx(gHookTasti);
@@ -5149,7 +5162,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         logf("finestra di overlay non creata (errore %lu)", GetLastError());
         MessageBoxW(nullptr, testi::t(L"FluidWin non riesce a partire (finestra di overlay).", L"FluidWin cannot start (overlay window)."), L"FluidWin", MB_ICONERROR);
         ReleaseMutex(mutex);
-        return 1;
+        ExitProcess(1);   // (niente ritorno: i distruttori statici non devono girare coi thread ancora vivi)
     }
     SetLayeredWindowAttributes(gOverlay, 0, 255, LWA_ALPHA);
     aggiornaOrigine();
@@ -5194,7 +5207,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         gDock.chiudi(); ripristinaBarra();
         MessageBoxW(nullptr, testi::t(L"FluidWin non riesce a partire (finestra dei messaggi).", L"FluidWin cannot start (message window)."), L"FluidWin", MB_ICONERROR);
         ReleaseMutex(mutex);
-        return 1;
+        ExitProcess(1);
     }
     SetTimer(gMessaggi, 1, 500, nullptr);
     appunti::Cronologia::io().avvia(gMessaggi);   // cronologia degli appunti (solo in memoria)
@@ -5397,7 +5410,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
 
     for (auto h : hooks) if (h) UnhookWinEvent(h);
-    if (gThreadTasti) PostThreadMessageW(gThreadTasti, WM_QUIT, 0, 0);
+    if (gThreadTasti) {
+        PostThreadMessageW(gThreadTasti, WM_QUIT, 0, 0);
+        // (si aspetta che il thread del gancio esca davvero: cosi' non legge gLog mentre lo si chiude)
+        if (HANDLE t = OpenThread(SYNCHRONIZE, FALSE, gThreadTasti)) { WaitForSingleObject(t, 1000); CloseHandle(t); }
+    }
     if (gThreadMouse) PostThreadMessageW(gThreadMouse, WM_QUIT, 0, 0);
     // (rimanda i clic trattenuti e toglie il gancio prima che il processo finisca: al massimo mezzo secondo)
     if (gThreadMouseH) { WaitForSingleObject(gThreadMouseH, 500); CloseHandle(gThreadMouseH); gThreadMouseH = nullptr; }

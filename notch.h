@@ -76,12 +76,13 @@ public:
         SetWindowLongPtrW(fin, 0, (LONG_PTR)this);
         // scaffale: i file trascinati sul notch ci restano appoggiati (serve OleInitialize nel thread)
         bersaglio.n = this;
-        RegisterDragDrop(fin, &bersaglio);
+        bersaglioRegistrato = SUCCEEDED(RegisterDragDrop(fin, &bersaglio));
         BOOL niente = TRUE; DwmSetWindowAttribute(fin, DWMWA_TRANSITIONS_FORCEDISABLED, &niente, sizeof(niente));
         return true;
     }
 
     ~Notch() {
+        if (fin && bersaglioRegistrato) RevokeDragDrop(fin);
         if (fin) { KillTimer(fin, 2); DestroyWindow(fin); fin = nullptr; }
         svuotaScaffale();
         lettore.ferma();
@@ -1310,6 +1311,7 @@ private:
             return S_OK;
         }
     } bersaglio;
+    bool bersaglioRegistrato = false;   // (solo se RegisterDragDrop e' riuscito: il rilascio si fa solo in quel caso)
 
     static void tracciaScaffale(const char* fase, unsigned long esito = 0) {
         if (registroScaffale) registroScaffale(fase, esito);

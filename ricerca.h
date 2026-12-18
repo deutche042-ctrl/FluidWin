@@ -197,7 +197,7 @@ public:
                 // (AltGr arriva come Ctrl+Alt: su una tastiera italiana '@', '#', '[' e ']' sono WM_CHAR con Ctrl
                 // premuto e cosi' sparivano, cercare un indirizzo email o una [cartella] era impossibile)
                 if (w < 32 || w == 127 ||
-                    ((GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000))) return true;
+                    ((GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000))) { saltaBasso = false; return true; }
                 const wchar_t c = (wchar_t)w;
                 if (IS_HIGH_SURROGATE(c)) {
                     // il tetto si misura su quello che resta: se la selezione e' di due unita' il carattere ci sta
@@ -208,6 +208,7 @@ public:
                         eliminaSelezione();
                         testo.insert(posCursore, 1, c);
                         ++posCursore; ancoraSelezione = posCursore;
+                        cambiato();   // (se il basso non arriva, il testo e la ricerca restano lo stesso in pari)
                     }
                     return true;
                 }
@@ -487,7 +488,7 @@ private:
             for (size_t i = 0; i < n && p[i] && s.size() < 512;) {
                 if (p[i] < 32) { ++i; continue; }
                 if (IS_HIGH_SURROGATE(p[i])) {
-                    if (i + 1 >= n || !IS_LOW_SURROGATE(p[i + 1])) break;
+                    if (i + 1 >= n || !IS_LOW_SURROGATE(p[i + 1])) { ++i; continue; }   // (alta sola: si scarta e si va avanti)
                     if (s.size() + 2 <= 512) { s += p[i]; s += p[i + 1]; }
                     i += 2;
                 } else if (!IS_LOW_SURROGATE(p[i])) { s += p[i++]; }

@@ -4837,6 +4837,10 @@ private:
                 DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &sc, sizeof(sc));
                 if (daMostrare) SetPropW(h, VETRO_FUORI, (HANDLE)1);
                 ultimo = {};
+            } else {
+                // (acrilico di ripiego non creato: la vecchia finestra mostrerebbe contenuto vecchio, si toglie)
+                DestroyWindow(h);
+                h = vetro = nullptr;
             }
         }
         if (h == vetro && vetroComposto) {
