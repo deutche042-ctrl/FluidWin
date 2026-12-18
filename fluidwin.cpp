@@ -367,6 +367,7 @@ static std::unordered_map<HWND, InfoFinestra> gInfo;
 static std::unordered_set<HWND> gNascoste;
 static double gFreq;
 static FILE* gLog;
+static SRWLOCK gLogLock = SRWLOCK_INIT;
 static genio::Motore gGenio;
 static bool gGenioOk = false;
 static std::unordered_map<HWND, genio::Immagine> gFoto;   // foto delle finestre ridotte col genio, per il ripristino
@@ -422,7 +423,10 @@ static UINT gDpiAvvio = 96;
 static void logf(const char* fmt, ...) {
     if (!gLog) return;
     va_list a; va_start(a, fmt);
+    // (il registro lo scrivono anche i thread del ripristino: senza il lucchetto due righe insieme si mischiano)
+    AcquireSRWLockExclusive(&gLogLock);
     fprintf(gLog, "%10.3f ", ora()); vfprintf(gLog, fmt, a); fputc('\n', gLog); fflush(gLog);
+    ReleaseSRWLockExclusive(&gLogLock);
     va_end(a);
 }
 
