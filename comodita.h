@@ -122,7 +122,7 @@ inline std::wstring descrivi(ULONGLONG fino) {
     ft.dwLowDateTime = u.LowPart; ft.dwHighDateTime = u.HighPart;
     SYSTEMTIME su, sl; FileTimeToSystemTime(&ft, &su); SystemTimeToTzSpecificLocalTime(nullptr, &su, &sl);
     wchar_t b[64];
-    swprintf(b, 64, testi::t(L"Fino alle %d:%02d", L"Until %d:%02d"), sl.wHour, sl.wMinute);
+    swprintf(b, 64, testi::t(L"Fino alle %s", L"Until %s"), testi::oraBreve(sl).c_str());
     return b;
 }
 

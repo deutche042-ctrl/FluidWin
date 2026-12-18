@@ -4157,13 +4157,10 @@ private:
         }
         SYSTEMTIME st; GetLocalTime(&st);
         wchar_t b[96];
-        // Orario sempre a 12 ore, con AM/PM localizzato da Windows. Prima era sempre 24 ore.
-        if (!GetTimeFormatEx(testi::locale(), 0, &st, L"h:mm tt", b, 96)) {
-            int h12 = st.wHour % 12; if (!h12) h12 = 12;
-            swprintf(b, 96, L"%d:%02d", h12, st.wMinute);
-        }
-        if (testoOra != b) {
-            testoOra = b; cambiato = true;
+        // Orario come lo vuole Windows (12 ore con AM/PM o 24 ore), vedi testi::oraBreve. Prima era fisso a 12 ore.
+        const std::wstring ora = testi::oraBreve(st);
+        if (testoOra != ora) {
+            testoOra = ora; cambiato = true;
             const wchar_t* loc = testi::locale();
             if (GetDateFormatEx(loc, 0, &st, testi::t(L"ddd d MMM", L"ddd, MMM d"), b, 96, nullptr)) testoData = b;
             if (GetDateFormatEx(loc, 0, &st, testi::t(L"dddd d MMMM yyyy", L"dddd, MMMM d, yyyy"), b, 96, nullptr)) { testoDataLunga = b; if (!testoDataLunga.empty()) testoDataLunga[0] = (wchar_t)towupper(testoDataLunga[0]); }
