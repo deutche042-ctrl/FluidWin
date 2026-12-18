@@ -10,6 +10,7 @@ inline DWORD WINAPI Motore::threadIcone(LPVOID p) {
     Motore* m = (Motore*)p;
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     while (!m->fineIcone) {
+        if (!m->eventoIcone) break;
         WaitForSingleObject(m->eventoIcone, INFINITE);
         while (!m->fineIcone) {
             std::pair<std::wstring, int> r;
@@ -55,11 +56,13 @@ inline auto Motore::inSottofondo(std::function<void()> fai, std::function<void()
 
 inline auto Motore::chiediIcona(const std::wstring& percorso, int lato) -> void {
     if (percorso.empty() || !iconeChieste.insert(chiaveIcona(percorso, lato)).second) return;
-    if (!csIconeOk) {
-        InitializeCriticalSection(&csIcone); csIconeOk = true;
-        eventoIcone = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        threadIconeH = CreateThread(nullptr, 0, threadIcone, this, 0, nullptr);
-        if (threadIconeH) SetThreadPriority(threadIconeH, THREAD_PRIORITY_BELOW_NORMAL);
+    if (!csIconeOk) { InitializeCriticalSection(&csIcone); csIconeOk = true; }
+    // (se l'evento o il thread non partono, la richiesta si scarta e la chiave si toglie: la prossima volta si riprova)
+    if (!eventoIcone) eventoIcone = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!threadIconeH) {
+        if (eventoIcone) threadIconeH = CreateThread(nullptr, 0, threadIcone, this, 0, nullptr);
+        if (!threadIconeH) { iconeChieste.erase(chiaveIcona(percorso, lato)); return; }
+        SetThreadPriority(threadIconeH, THREAD_PRIORITY_BELOW_NORMAL);
     }
     EnterCriticalSection(&csIcone); iconeDaFare.push_back({percorso, lato}); LeaveCriticalSection(&csIcone);
     iconeAttese++;
@@ -70,8 +73,9 @@ inline auto Motore::chiediIcona(const std::wstring& percorso, int lato) -> void 
 inline auto Motore::fermaIcone() -> void {
     if (!threadIconeH) return;
     fineIcone = 1; SetEvent(eventoIcone);
-    WaitForSingleObject(threadIconeH, 2000);
-    CloseHandle(threadIconeH); threadIconeH = nullptr;
+    // (thread ancora dentro pixelIcona: non si chiude l'handle ne' si azzera, altrimenti un secondo thread
+    // partirebbe sopra lo stesso stato; al prossimo giro/uscita si aspetta ancora)
+    if (WaitForSingleObject(threadIconeH, 2000) == WAIT_OBJECT_0) { CloseHandle(threadIconeH); threadIconeH = nullptr; }
 }
 
 inline auto Motore::sorgenteIcona(const Voce& v) -> std::wstring {
@@ -2706,9 +2710,13 @@ inline auto Motore::aggiungiAlDock(const std::wstring& nome, const std::wstring&
     IShellLinkW* sl = nullptr;
     if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl)))) return;
     bool ok = false;
-    if (avvio.rfind(L"shell:", 0) != 0 && !exe.empty() && GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES)
-        ok = SUCCEEDED(sl->SetPath(exe.c_str()));
-    else {   // app dello Store o collegamento URI: il collegamento punta al PIDL (o voce della cartella App)
+    if (avvio.rfind(L"shell:", 0) != 0 && !exe.empty() && GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        // come quando si fissa un exe alla barra di Windows: con la sua cartella di lavoro (senza, l'app partiva in
+        // quella di chi apriva il collegamento, #39)
+        const std::wstring vero = percorsoVero(exe);
+        ok = SUCCEEDED(sl->SetPath(vero.c_str()));
+        if (ok) sl->SetWorkingDirectory(cartellaDi(vero).c_str());
+    } else {   // app dello Store: il collegamento punta alla voce della cartella App
         PIDLIST_ABSOLUTE pidl = nullptr;
         if (SUCCEEDED(SHParseDisplayName(avvio.c_str(), nullptr, &pidl, 0, nullptr))) { ok = SUCCEEDED(sl->SetIDList(pidl)); CoTaskMemFree(pidl); }
     }

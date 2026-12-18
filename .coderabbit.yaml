@@ -1,0 +1,59 @@
+# CodeRabbit configuration (https://docs.coderabbit.ai/reference/configuration)
+language: en-US
+tone_instructions: "Be direct and concrete: flag real defects (races, resource leaks, unchecked Win32 handles, locale bugs, off-by-one, wrong API usage) with file:line and a suggested fix. Ignore formatting, naming, and the Italian comments in the code."
+early_access: false
+
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  collapse_walkthrough: false
+  poem: false
+  review_status: true
+  commit_status: true
+  fail_commit_status: false
+  changed_files_summary: true
+  sequence_diagrams: false
+  estimate_code_review_effort: true
+  assess_linked_issues: true
+  related_issues: true
+  related_prs: true
+  suggested_labels: true
+  auto_apply_labels: false
+  suggested_reviewers: true
+  auto_assign_reviewers: false
+
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    drafts: false
+    ignore_title_keywords:
+      - "WIP"
+      - "Draft"
+
+  path_filters:
+    - "!*.exe"
+    - "!*.o"
+    - "!icona.ico"
+
+  path_instructions:
+    - path: "fluidwin.cpp"
+      instructions: >-
+        Single translation unit that #includes every header. Watch Win32 handle checks,
+        message-loop and WM_TIMER state, the low-level keyboard/mouse hooks, static
+        initialization order, and anything that could deadlock the UI thread.
+    - path: "**/*.h"
+      instructions: >-
+        Win32/C++20 headers included by fluidwin.cpp. Flag thread-safety races
+        (CreateThread / WaitForSingleObject / CloseHandle ordering, critical sections),
+        unchecked CreateWindowExW / CreateEventW / CreateThread results, resource leaks,
+        and 32/64-bit truncation.
+
+  tools:
+    cppcheck:
+      enabled: true
+    markdownlint:
+      enabled: false
+
+chat:
+  auto_reply: true

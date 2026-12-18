@@ -96,6 +96,29 @@ inline const wchar_t* codice() {
 // separatore dei decimali nei risultati dei calcoli
 inline wchar_t virgola() { const int l = attuale(); return l == INGLESE || l == ARABO ? L'.' : L','; }
 
+// L'orario segue l'impostazione di Windows: 12 ore con AM/PM (iTime = "0", come LOCALE_ITIME: 0 = 12 ore,
+// 1 = 24 ore) o 24 ore. Con una lingua senza designatore (de-DE, fr-FR) si resta a 24 ore, altrimenti l'ora
+// sarebbe ambigua ("4:30" di mattina o di sera?).
+inline bool dodiciOre() {
+    wchar_t iTime[8]{};
+    DWORD dim = (DWORD)sizeof(iTime) - (DWORD)sizeof(wchar_t);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\International", L"iTime", RRF_RT_REG_SZ, nullptr,
+                     iTime, &dim) != ERROR_SUCCESS || iTime[0] != L'0') return false;
+    wchar_t am[16]{};
+    return GetLocaleInfoEx(locale(), LOCALE_S1159, am, 16) > 0 && am[0] != 0;
+}
+
+// ora:minuti nella forma scelta sopra ("4:30 PM" o "16:30"), senza data
+inline std::wstring oraBreve(const SYSTEMTIME& st) {
+    const bool dodici = dodiciOre();
+    wchar_t b[32]{};
+    if (!GetTimeFormatEx(locale(), 0, &st, dodici ? L"h:mm tt" : L"HH:mm", b, 32)) {
+        if (dodici) { int h12 = st.wHour % 12; if (!h12) h12 = 12; std::swprintf(b, 32, L"%d:%02d", h12, st.wMinute); }
+        else std::swprintf(b, 32, L"%02d:%02d", st.wHour, st.wMinute);
+    }
+    return b;
+}
+
 // lingua al primo avvio: quella di Windows se FluidWin la conosce, altrimenti inglese
 inline int predefinita() {
     switch (PRIMARYLANGID(GetUserDefaultUILanguage())) {

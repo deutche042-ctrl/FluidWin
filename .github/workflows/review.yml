@@ -1,0 +1,89 @@
+name: review
+
+on:
+  pull_request:
+    types: [ opened, synchronize, reopened ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: review-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cppcheck:
+    name: Static review (cppcheck)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: MSYS2 (UCRT64 + GCC + cppcheck)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cppcheck
+
+      - name: Run cppcheck on the single translation unit
+        id: cpp
+        shell: msys2 {0}
+        run: |
+          set -u
+          cppcheck --version
+          # fluidwin.cpp include tutti gli .h: basta lui per coprire tutto il programma
+          cppcheck --enable=warning,performance,portability \
+            --std=c++20 --language=c++ --platform=win64 \
+            --inline-suppr --suppress=missingIncludeSystem \
+            --template=gcc -j"$(nproc)" \
+            fluidwin.cpp 2> cppcheck.txt || true
+          echo "--- findings ---"
+          cat cppcheck.txt
+          count=$(grep -Ec ': (error|warning|style|performance|portability):' cppcheck.txt || true)
+          echo "count=${count:-0}" >> "$GITHUB_OUTPUT"
+
+      - name: Fail on cppcheck errors
+        shell: msys2 {0}
+        run: |
+          if grep -Eq ': error:' cppcheck.txt; then
+            echo "cppcheck ha trovato errori (vedi il commento sulla PR)"
+            exit 1
+          fi
+
+      - name: Post review comment on the PR
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let text = '';
+            try { text = fs.readFileSync('cppcheck.txt', 'utf8'); } catch (e) {}
+            const lines = text.split(/\r?\n/).filter(l => /: (error|warning|style|performance|portability):/.test(l));
+            const shown = lines.slice(0, 60);
+            const marker = '<!-- fluidwin-static-review -->';
+            let body = '### Static review (cppcheck)\n\n';
+            if (!lines.length) {
+              body += "Nessun rilievo su `fluidwin.cpp` (include tutti gli `.h`).\n";
+            } else {
+              body += '```\n' + shown.join('\n') + '\n```\n';
+              if (lines.length > shown.length) body += '\n…e altri ' + (lines.length - shown.length) + ' (vedi il log del job).\n';
+            }
+            body += '\n_commit ' + context.sha + '_\n';
+            const full = marker + '\n' + body;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number, per_page: 100
+            });
+            const prev = comments.find(c => c.user && c.user.login === 'github-actions[bot]' && c.body && c.body.includes(marker));
+            if (prev) {
+              await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: prev.id, body: full });
+            } else {
+              await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number, body: full });
+            }
