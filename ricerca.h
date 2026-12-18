@@ -222,7 +222,9 @@ public:
                     return true;
                 }
                 saltaBasso = false;
-                if (posCursore > 0 && IS_HIGH_SURROGATE(testo[posCursore - 1])) {
+                // (con una selezione attiva il carattere prima del cursore puo' farne parte: la selezione la toglie
+                // inserisci(), qui non si tocca nulla o si cancellerebbe un carattere fuori posto)
+                if (!haSelezione() && posCursore > 0 && IS_HIGH_SURROGATE(testo[posCursore - 1])) {
                     testo.erase(posCursore - 1, 1); --posCursore; ancoraSelezione = posCursore;   // (meta' rimasta sola)
                 }
                 inserisci(std::wstring(1, c));
@@ -540,7 +542,9 @@ private:
     }
 
     void tasto(WPARAM k) {
-        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        // (AltGr arriva come Ctrl+Alt: una lettera che ne esce non e' un Ctrl+lettera)
+        const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0 && !alt;
         const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         if (k == VK_ESCAPE) {
             if (haSelezione()) { ancoraSelezione = posCursore; cursore = true; disegna(); }
