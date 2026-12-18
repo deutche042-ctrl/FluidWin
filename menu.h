@@ -166,7 +166,10 @@ inline void aggiungi(Pulizia& p, const Voce& v) {
     if (v.disattivata) f |= MF_GRAYED;
     if (v.spuntata) f |= MF_CHECKED;
     UINT id = v.titolo ? 0 : v.id;
-    AppendMenuW(p.menu, f, id, v.testo.c_str());
+    // (nel menu nativo '&' apre la scelta rapida: un titolo come "C++ & Qt" perderebbe la '&')
+    std::wstring testo;
+    for (const wchar_t* p = v.testo.c_str(); *p; p++) { if (*p == L'&') testo += L'&'; testo += *p; }
+    AppendMenuW(p.menu, f, id, testo.c_str());
     if (!v.titolo && v.pixel && v.latoPixel > 0) {
         const int misura = std::max(12, (int)GetSystemMetrics(SM_CXMENUCHECK));
         if (HBITMAP b = icona(v.pixel, v.latoPixel, misura)) {
