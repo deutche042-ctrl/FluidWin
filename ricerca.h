@@ -194,12 +194,18 @@ public:
                 return true;
             }
             case WM_CHAR: {
-                if (w < 32 || w == 127 || (GetKeyState(VK_CONTROL) & 0x8000)) return true;
+                // (AltGr arriva come Ctrl+Alt: su una tastiera italiana '@', '#', '[' e ']' sono WM_CHAR con Ctrl
+                // premuto e cosi' sparivano, cercare un indirizzo email o una [cartella] era impossibile)
+                if (w < 32 || w == 127 ||
+                    ((GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000))) return true;
                 const wchar_t c = (wchar_t)w;
                 if (IS_HIGH_SURROGATE(c)) {
-                    if (haSelezione()) eliminaSelezione();
-                    saltaBasso = testo.size() + 2 > 512;
+                    // il tetto si misura su quello che resta: se la selezione e' di due unita' il carattere ci sta
+                    // (prima la selezione veniva cancellata e il carattere scartato lo stesso)
+                    const size_t restante = testo.size() - (haSelezione() ? fineSelezione() - inizioSelezione() : 0);
+                    saltaBasso = restante + 2 > 512;
                     if (!saltaBasso) {
+                        eliminaSelezione();
                         testo.insert(posCursore, 1, c);
                         ++posCursore; ancoraSelezione = posCursore;
                     }
@@ -264,6 +270,11 @@ public:
                 }
                 const int s = rigaIn(GET_X_LPARAM(l), GET_Y_LPARAM(l)); if (s >= 0) esegui(s); return true;
             }
+            case WM_CAPTURECHANGED:
+                // (la cattura del mouse presa da un'altra finestra, un UAC, Alt+Tab: senza questo il trascinamento
+                // restava segnato e il clic dopo lo consumava, le righe non si aprivano piu')
+                if (trascinaTesto) { trascinaTesto = false; cursore = true; disegna(); }
+                return true;
             case WM_ACTIVATE:
                 if (LOWORD(w) == WA_INACTIVE && apertaOra) {
                     // Appena aperta, il primo piano preso agganciandosi all'app di prima a volte torna a lei subito
