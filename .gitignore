@@ -17,3 +17,6 @@
 !docs/**
 !widgets/
 !widgets/**
+!.github/
+!.github/**
+!.coderabbit.yaml
