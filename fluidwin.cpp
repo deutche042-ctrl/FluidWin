@@ -4219,7 +4219,8 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
                 }
             }
             // Win+D: con la barra nascosta Explorer non riduce le finestre una per una; le animiamo noi.
-            if (gWinGiu && giu && !gFrecciaPresa && k->vkCode == 'D' && viva && gLauncherTasto &&
+            // (senza dock non c'e' nessuna animazione da fare: il tasto resta a Windows, prima diventava inerte)
+            if (gWinGiu && giu && !gFrecciaPresa && k->vkCode == 'D' && viva && gLauncherTasto && gDockOk &&
                 !(GetAsyncKeyState(VK_SHIFT) & 0x8000) && !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000)) {
                 gFrecciaPresa = k->vkCode;
                 gWinConAltro = true; gWinMaschera = true;
@@ -4231,7 +4232,7 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
             // restano a Windows; senza dock o con un gioco a schermo intero la barra e' di Windows: gLauncherTasto)
             // (solo se nessun altro tasto e' gia' trattenuto: gFrecciaPresa ne tiene uno, e un secondo numero premuto
             // insieme al primo ne avrebbe perso il rilascio, R20261205-200918-S1; quel secondo numero va a Windows)
-            if (gWinGiu && giu && !cifraRipetuta && !gFrecciaPresa && k->vkCode >= '0' && k->vkCode <= '9' && viva && gLauncherTasto &&
+            if (gWinGiu && giu && !cifraRipetuta && !gFrecciaPresa && k->vkCode >= '0' && k->vkCode <= '9' && viva && gLauncherTasto && gDockOk &&
                 !(GetAsyncKeyState(VK_SHIFT) & 0x8000) && !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000)) {
                 gFrecciaPresa = k->vkCode;   // (ripetizioni e rilascio del numero restano qui)
                 gWinConAltro = true; gWinMaschera = true;
